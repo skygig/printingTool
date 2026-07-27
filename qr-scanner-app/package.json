@@ -10,10 +10,12 @@
   },
   "dependencies": {
     "@ericblade/quagga2": "^1.12.1",
+    "@types/jspdf": "^2.0.0",
     "@zxing/library": "^0.23.0",
     "canvas": "^3.2.3",
     "html5-qrcode": "^2.3.8",
     "js-cookie": "^3.0.8",
+    "jspdf": "^4.2.1",
     "mongodb": "^7.4.0",
     "next": "16.2.9",
     "react": "19.2.4",

@@ -30,6 +30,8 @@ export default function ScanPage() {
   const router = useRouter();
   const [mounted, setMounted] = useState(false);
   const [activeTab, setActiveTab] = useState<'receiving' | 'shipping'>('receiving');
+  const [receivingSubSection, setReceivingSubSection] = useState<'barcode' | 'document'>('barcode');
+  
   const [scannedValue, setScannedValue] = useState('');
   const [manualValue, setManualValue] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -40,6 +42,12 @@ export default function ScanPage() {
   const videoRef = useRef<HTMLVideoElement>(null);
   const [stream, setStream] = useState<MediaStream | null>(null);
   const [cameraActive, setCameraActive] = useState(false);
+
+  // Document scan camera references & state
+  const docVideoRef = useRef<HTMLVideoElement>(null);
+  const [docStream, setDocStream] = useState<MediaStream | null>(null);
+  const [docCameraActive, setDocCameraActive] = useState(false);
+  const [docPages, setDocPages] = useState<string[]>([]);
 
   useEffect(() => {
     setMounted(true);
@@ -59,13 +67,14 @@ export default function ScanPage() {
     }
   }, [router]);
 
-  // Handle shipping capture camera streaming
+  // Handle camera streaming for Shipping Capture & Document Scan
   useEffect(() => {
     if (!mounted) return;
 
     let timeoutId: any;
 
     if (activeTab === 'shipping') {
+      stopDocCamera();
       setCameraActive(false);
       setMessage(null);
       
@@ -77,7 +86,6 @@ export default function ScanPage() {
         .then(s => {
           setStream(s);
           setCameraActive(true);
-          // Wait for DOM to bind videoRef
           setTimeout(() => {
             if (videoRef.current) {
               videoRef.current.srcObject = s;
@@ -90,15 +98,41 @@ export default function ScanPage() {
           setMessage({ type: 'error', text: 'Failed to access camera. Please allow camera permissions.' });
         });
       }, 400);
+    } else if (activeTab === 'receiving' && receivingSubSection === 'document') {
+      stopCamera();
+      setDocCameraActive(false);
+      setMessage(null);
+
+      timeoutId = setTimeout(() => {
+        navigator.mediaDevices.getUserMedia({
+          video: { facingMode: 'environment' }
+        })
+        .then(s => {
+          setDocStream(s);
+          setDocCameraActive(true);
+          setTimeout(() => {
+            if (docVideoRef.current) {
+              docVideoRef.current.srcObject = s;
+              docVideoRef.current.play().catch(e => console.error("Error playing doc video:", e));
+            }
+          }, 100);
+        })
+        .catch(err => {
+          console.error("Failed to access camera for document scan:", err);
+          setMessage({ type: 'error', text: 'Failed to access camera for Document Scan.' });
+        });
+      }, 400);
     } else {
       stopCamera();
+      stopDocCamera();
     }
 
     return () => {
       if (timeoutId) clearTimeout(timeoutId);
       stopCamera();
+      stopDocCamera();
     };
-  }, [activeTab, mounted]);
+  }, [activeTab, receivingSubSection, mounted]);
 
   const stopCamera = () => {
     if (stream) {
@@ -106,6 +140,14 @@ export default function ScanPage() {
       setStream(null);
     }
     setCameraActive(false);
+  };
+
+  const stopDocCamera = () => {
+    if (docStream) {
+      docStream.getTracks().forEach(track => track.stop());
+      setDocStream(null);
+    }
+    setDocCameraActive(false);
   };
 
   const handleScan = (value: string) => {
@@ -130,6 +172,7 @@ export default function ScanPage() {
 
   const handleLogout = () => {
     stopCamera();
+    stopDocCamera();
     Cookies.remove('scan_user');
     router.push('/login');
   };
@@ -188,7 +231,6 @@ export default function ScanPage() {
     setMessage(null);
 
     try {
-      // Create canvas to capture photo frame in 1:1 ratio
       const canvas = document.createElement('canvas');
       const videoWidth = video.videoWidth;
       const videoHeight = video.videoHeight;
@@ -202,12 +244,10 @@ export default function ScanPage() {
         throw new Error("Could not initialize 2D context");
       }
 
-      // Draw the center square from the video feed
       const sx = (videoWidth - size) / 2;
       const sy = (videoHeight - size) / 2;
       ctx.drawImage(video, sx, sy, size, size, 0, 0, size, size);
 
-      // Convert canvas to base64 jpeg
       const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
 
       const res = await fetch('/api/shipping-capture', {
@@ -223,7 +263,6 @@ export default function ScanPage() {
       if (res.ok && data.success) {
         setMessage({ type: 'success', text: 'Shipping photo captured and stored successfully!' });
         
-        // Add a mock item to history to show session captures
         const newItem: ScannedHistoryItem = {
           id: `📷 Capture [${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}]`,
           timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
@@ -237,6 +276,111 @@ export default function ScanPage() {
     } catch (err: any) {
       console.error(err);
       setMessage({ type: 'error', text: `Error capturing image: ${err.message || 'Network error'}` });
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  // Document Scan Handlers
+  const handleAddPage = () => {
+    const video = docVideoRef.current;
+    if (!video || !docCameraActive) {
+      setMessage({ type: 'error', text: 'Document camera feed not active' });
+      return;
+    }
+
+    const canvas = document.createElement('canvas');
+    const videoWidth = video.videoWidth;
+    const videoHeight = video.videoHeight;
+
+    let targetW = videoWidth;
+    let targetH = Math.floor((videoWidth * 4) / 3);
+    if (targetH > videoHeight) {
+      targetH = videoHeight;
+      targetW = Math.floor((videoHeight * 3) / 4);
+    }
+
+    canvas.width = targetW;
+    canvas.height = targetH;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      setMessage({ type: 'error', text: 'Canvas context initialization error' });
+      return;
+    }
+
+    const sx = (videoWidth - targetW) / 2;
+    const sy = (videoHeight - targetH) / 2;
+    ctx.drawImage(video, sx, sy, targetW, targetH, 0, 0, targetW, targetH);
+
+    const pageDataUrl = canvas.toDataURL('image/jpeg', 0.85);
+    setDocPages(prev => [...prev, pageDataUrl]);
+    setMessage({ type: 'success', text: `Page ${docPages.length + 1} added to current document!` });
+  };
+
+  const handleRemovePage = (index: number) => {
+    setDocPages(prev => prev.filter((_, i) => i !== index));
+  };
+
+  const handleAddDocument = async () => {
+    if (docPages.length === 0) {
+      setMessage({ type: 'error', text: 'Please capture at least one page before adding document.' });
+      return;
+    }
+
+    setSubmitting(true);
+    setMessage(null);
+
+    try {
+      const { jsPDF } = await import('jspdf');
+      const pdfDoc = new jsPDF({
+        orientation: 'portrait',
+        unit: 'mm',
+        format: 'a4',
+      });
+
+      const pdfWidth = pdfDoc.internal.pageSize.getWidth();
+      const pdfHeight = pdfDoc.internal.pageSize.getHeight();
+
+      for (let i = 0; i < docPages.length; i++) {
+        if (i > 0) {
+          pdfDoc.addPage();
+        }
+        pdfDoc.addImage(docPages[i], 'JPEG', 0, 0, pdfWidth, pdfHeight);
+      }
+
+      const pdfDataUrl = pdfDoc.output('datauristring');
+
+      const res = await fetch('/api/receiving-documents', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          pdf: pdfDataUrl,
+          pagesCount: docPages.length,
+        }),
+      });
+
+      const data = await res.json();
+
+      if (res.ok && data.success) {
+        setMessage({ type: 'success', text: `Document with ${docPages.length} page(s) compiled & saved successfully!` });
+        
+        const newItem: ScannedHistoryItem = {
+          id: `📄 Document [${docPages.length} ${docPages.length === 1 ? 'page' : 'pages'} - ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}]`,
+          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+        };
+        const updatedHistory = [newItem, ...history].slice(0, 10);
+        setHistory(updatedHistory);
+        sessionStorage.setItem('scan_history', JSON.stringify(updatedHistory));
+        
+        setDocPages([]);
+      } else {
+        setMessage({ type: 'error', text: data.error || 'Failed to save receiving document' });
+      }
+    } catch (err: any) {
+      console.error('Document compilation error:', err);
+      setMessage({ type: 'error', text: `Error compiling document: ${err.message || 'Unknown error'}` });
     } finally {
       setSubmitting(false);
     }
@@ -300,84 +444,232 @@ export default function ScanPage() {
         {/* Toggleable sections */}
         {activeTab === 'receiving' ? (
           <>
-            {/* Camera Barcode Scanner & Input Form */}
-            <div className="space-y-2">
-              <label className="text-xs font-semibold text-slate-500 uppercase tracking-wider block">
-                Camera Scanner
-              </label>
-              <ScannerWrapper onScan={handleScan}>
-                {({ refreshScanner, isPaused }) => (
-                  /* Input Form */
-                  <div className="space-y-4 bg-white border border-slate-200 p-5 rounded-2xl shadow-xl">
-                    {message && (
-                      <div
-                        className={`p-3 text-xs rounded-xl border text-center font-semibold ${
-                          message.type === 'success'
-                            ? 'bg-green-50 border-green-200 text-green-700'
-                            : 'bg-red-50 border-red-200 text-red-700'
-                        }`}
+            {/* Sub-section Toggler for Receiving */}
+            <div className="flex bg-slate-200/70 p-1 rounded-xl text-xs font-semibold shadow-inner">
+              <button
+                type="button"
+                onClick={() => {
+                  setReceivingSubSection('barcode');
+                  setMessage(null);
+                }}
+                className={`flex-1 py-2.5 rounded-lg transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
+                  receivingSubSection === 'barcode'
+                    ? 'bg-white text-blue-600 shadow-sm font-bold'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <span>📊</span> Scan BarCode
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setReceivingSubSection('document');
+                  setMessage(null);
+                }}
+                className={`flex-1 py-2.5 rounded-lg transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
+                  receivingSubSection === 'document'
+                    ? 'bg-white text-blue-600 shadow-sm font-bold'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <span>📄</span> Scan Document
+              </button>
+            </div>
+
+            {receivingSubSection === 'barcode' ? (
+              /* Barcode Scanner Section */
+              <div className="space-y-2">
+                <label className="text-xs font-semibold text-slate-500 uppercase tracking-wider block">
+                  Camera Scanner
+                </label>
+                <ScannerWrapper onScan={handleScan}>
+                  {({ refreshScanner, isPaused }) => (
+                    /* Input Form */
+                    <div className="space-y-4 bg-white border border-slate-200 p-5 rounded-2xl shadow-xl">
+                      {message && (
+                        <div
+                          className={`p-3 text-xs rounded-xl border text-center font-semibold ${
+                            message.type === 'success'
+                              ? 'bg-green-50 border-green-200 text-green-700'
+                              : 'bg-red-50 border-red-200 text-red-700'
+                          }`}
+                        >
+                          {message.text}
+                        </div>
+                      )}
+
+                      <div className="space-y-1.5">
+                        <label className="text-xs font-semibold text-slate-500 uppercase tracking-wider block">
+                          Scanned / Tracking ID
+                        </label>
+                        <input
+                          type="text"
+                          value={manualValue || scannedValue}
+                          onChange={(e) => {
+                            setManualValue(e.target.value);
+                            setScannedValue('');
+                          }}
+                          placeholder="Scan code or enter manually..."
+                          className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all text-sm font-mono"
+                        />
+                      </div>
+
+                      {/* Add Tracking ID Action Button */}
+                      <button
+                        type="button"
+                        disabled={!finalValue || submitting}
+                        onClick={() => handleSubmit()}
+                        className="w-full py-3.5 px-4 bg-blue-600 hover:bg-blue-500 disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed text-white font-bold rounded-xl text-sm transition-all shadow-lg shadow-blue-500/10 flex items-center justify-center gap-2 cursor-pointer"
                       >
-                        {message.text}
+                        {submitting ? (
+                          <>
+                            <svg className="animate-spin -ml-1 mr-3 h-5 w-5 text-white" fill="none" viewBox="0 0 24 24">
+                              <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                              <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
+                            </svg>
+                            Saving Scan...
+                          </>
+                        ) : (
+                          'Add Tracking ID'
+                        )}
+                      </button>
+
+                      {/* Refresh Scanner Button */}
+                      <button
+                        type="button"
+                        disabled={!finalValue || submitting}
+                        onClick={() => {
+                          setScannedValue('');
+                          setManualValue('');
+                          refreshScanner();
+                        }}
+                        className="w-full py-3.5 px-4 bg-slate-200 hover:bg-slate-300 text-slate-800 font-bold rounded-xl text-sm transition-all flex items-center justify-center gap-2 cursor-pointer border border-slate-300/60 disabled:bg-slate-100 disabled:text-slate-400 disabled:opacity-75 disabled:border-slate-200/60 disabled:cursor-not-allowed shadow-sm"
+                      >
+                        <span>🔄</span> Refresh
+                      </button>
+                    </div>
+                  )}
+                </ScannerWrapper>
+              </div>
+            ) : (
+              /* Document Scanner Section */
+              <div className="space-y-4">
+                <div className="space-y-2">
+                  <label className="text-xs font-semibold text-slate-500 uppercase tracking-wider block">
+                    Document Camera (Vertical Preview)
+                  </label>
+                  
+                  <div className="relative overflow-hidden rounded-2xl border border-slate-200 bg-black aspect-[3/4] max-w-md mx-auto w-full flex items-center justify-center shadow-xl">
+                    {docCameraActive ? (
+                      <video
+                        ref={docVideoRef}
+                        autoPlay
+                        playsInline
+                        muted
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      <div className="text-slate-500 text-xs flex flex-col items-center gap-2">
+                        <svg className="animate-spin h-6 w-6 text-blue-500" fill="none" viewBox="0 0 24 24">
+                          <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                          <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
+                        </svg>
+                        Starting Document Camera...
                       </div>
                     )}
-
-                    <div className="space-y-1.5">
-                      <label className="text-xs font-semibold text-slate-500 uppercase tracking-wider block">
-                        Scanned / Tracking ID
-                      </label>
-                      <input
-                        type="text"
-                        value={manualValue || scannedValue}
-                        onChange={(e) => {
-                          setManualValue(e.target.value);
-                          setScannedValue('');
-                        }}
-                        placeholder="Scan code or enter manually..."
-                        className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all text-sm font-mono"
-                      />
-                    </div>
-
-                    {/* Add Tracking ID Action Button */}
-                    <button
-                      type="button"
-                      disabled={!finalValue || submitting}
-                      onClick={() => handleSubmit()}
-                      className="w-full py-3.5 px-4 bg-blue-600 hover:bg-blue-500 disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed text-white font-bold rounded-xl text-sm transition-all shadow-lg shadow-blue-500/10 flex items-center justify-center gap-2 cursor-pointer"
-                    >
-                      {submitting ? (
-                        <>
-                          <svg className="animate-spin -ml-1 mr-3 h-5 w-5 text-white" fill="none" viewBox="0 0 24 24">
-                            <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-                            <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
-                          </svg>
-                          Saving Scan...
-                        </>
-                      ) : (
-                        'Add Tracking ID'
-                      )}
-                    </button>
-
-                    {/* Refresh Scanner Button */}
-                    <button
-                      type="button"
-                      disabled={!finalValue || submitting}
-                      onClick={() => {
-                        setScannedValue('');
-                        setManualValue('');
-                        refreshScanner();
-                      }}
-                      className="w-full py-3.5 px-4 bg-slate-200 hover:bg-slate-300 text-slate-800 font-bold rounded-xl text-sm transition-all flex items-center justify-center gap-2 cursor-pointer border border-slate-300/60 disabled:bg-slate-100 disabled:text-slate-400 disabled:opacity-75 disabled:border-slate-200/60 disabled:cursor-not-allowed shadow-sm"
-                    >
-                      <span>🔄</span> Refresh
-                    </button>
+                    {/* Document Framing Overlay */}
+                    <div className="absolute inset-4 border-2 border-dashed border-white/40 rounded-xl pointer-events-none" />
                   </div>
-                )}
-              </ScannerWrapper>
-            </div>
+                </div>
+
+                {/* Document Controls Card */}
+                <div className="space-y-4 bg-white border border-slate-200 p-5 rounded-2xl shadow-xl">
+                  {message && (
+                    <div
+                      className={`p-3 text-xs rounded-xl border text-center font-semibold ${
+                        message.type === 'success'
+                          ? 'bg-green-50 border-green-200 text-green-700'
+                          : 'bg-red-50 border-red-200 text-red-700'
+                      }`}
+                    >
+                      {message.text}
+                    </div>
+                  )}
+
+                  {/* Add Page Button */}
+                  <button
+                    type="button"
+                    disabled={!docCameraActive || submitting}
+                    onClick={handleAddPage}
+                    className="w-full py-4 px-4 bg-blue-600 hover:bg-blue-500 disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed text-white font-bold rounded-xl text-sm transition-all shadow-lg shadow-blue-500/10 flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    <span className="text-base">📸</span> Add Page
+                  </button>
+
+                  {/* Captured Pages Previews Section */}
+                  {docPages.length > 0 && (
+                    <div className="space-y-3 pt-3 border-t border-slate-100">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-bold text-slate-700">
+                          Captured Pages ({docPages.length})
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setDocPages([])}
+                          className="text-xs text-red-500 hover:text-red-700 font-semibold cursor-pointer"
+                        >
+                          Clear All
+                        </button>
+                      </div>
+
+                      <div className="flex gap-2 overflow-x-auto pb-2 scrollbar-thin">
+                        {docPages.map((pageImg, idx) => (
+                          <div key={idx} className="relative flex-shrink-0 w-20 h-28 border border-slate-200 rounded-lg overflow-hidden bg-slate-100 group shadow-sm">
+                            <img src={pageImg} alt={`Page ${idx + 1}`} className="w-full h-full object-cover" />
+                            <span className="absolute bottom-1 left-1 bg-black/60 text-white text-[10px] font-mono px-1.5 py-0.5 rounded">
+                              P{idx + 1}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleRemovePage(idx)}
+                              className="absolute top-1 right-1 bg-red-600 text-white rounded-full w-5 h-5 flex items-center justify-center text-xs font-bold shadow hover:bg-red-700 cursor-pointer"
+                            >
+                              &times;
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+
+                      {/* Add Document Button */}
+                      <button
+                        type="button"
+                        disabled={submitting}
+                        onClick={handleAddDocument}
+                        className="w-full py-4 px-4 bg-green-600 hover:bg-green-500 disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed text-white font-bold rounded-xl text-sm transition-all shadow-lg shadow-green-500/10 flex items-center justify-center gap-2 cursor-pointer"
+                      >
+                        {submitting ? (
+                          <>
+                            <svg className="animate-spin -ml-1 mr-3 h-5 w-5 text-white" fill="none" viewBox="0 0 24 24">
+                              <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                              <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
+                            </svg>
+                            Compiling & Saving PDF...
+                          </>
+                        ) : (
+                          <>
+                            <span className="text-base">📄</span> Add Document
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
           </>
         ) : (
           <>
-            {/* Camera Viewport (Ratio 1:1) */}
+            {/* Camera Viewport (Ratio 1:1) for Shipping Capture */}
             <div className="space-y-2">
               <label className="text-xs font-semibold text-slate-500 uppercase tracking-wider block">
                 Shipping Photo Camera (1:1 Ratio)
