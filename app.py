@@ -248,6 +248,7 @@ def parse_excel_database(file_path, sheet_name=None, header_row=1):
         photo_idx = next((i for i, h in enumerate(headers_clean) if "photo" in h), -1)
         report_idx = next((i for i, h in enumerate(headers_clean) if "report" in h), -1)
         captures_idx = next((i for i, h in enumerate(headers_clean) if "captures" in h), -1)
+        receiving_docs_idx = next((i for i, h in enumerate(headers_clean) if "receiving documents" in h or "receiving_documents" in h), -1)
         
         consecutive_empty_count = 0
         
@@ -279,7 +280,7 @@ def parse_excel_database(file_path, sheet_name=None, header_row=1):
             if any("cancelled" in cell.lower() for cell in row):
                 continue
                 
-            max_len = max(34, boxes_idx + 1, photo_idx + 1, report_idx + 1, captures_idx + 1)
+            max_len = max(34, boxes_idx + 1, photo_idx + 1, report_idx + 1, captures_idx + 1, receiving_docs_idx + 1)
             if len(row) < max_len:
                 row = row + [""] * (max_len - len(row))
                 
@@ -323,6 +324,7 @@ def parse_excel_database(file_path, sheet_name=None, header_row=1):
                 'photo': row[photo_idx].strip() if photo_idx != -1 else "",
                 'report': row[report_idx].strip() if report_idx != -1 else "",
                 'captures': parse_captures(row[captures_idx]) if captures_idx != -1 else [],
+                'receiving_documents': parse_captures(row[receiving_docs_idx]) if receiving_docs_idx != -1 else [],
             }
             record['row_hash'] = calculate_record_hash(record)
             
@@ -839,6 +841,25 @@ def ensure_captures_header_excel(sheet, header_row_idx):
     return captures_idx
 
 
+def ensure_receiving_documents_header_excel(sheet, header_row_idx):
+    max_col = sheet.max_column
+    headers = [sheet.cell(row=header_row_idx, column=c).value for c in range(1, max_col + 1)]
+    headers_clean = [str(h).strip().lower() if h is not None else "" for h in headers]
+    
+    docs_idx = -1
+    for i, h in enumerate(headers_clean):
+        if h in ["receiving documents", "receiving_documents"]:
+            docs_idx = i + 1
+            break
+            
+    if docs_idx == -1:
+        new_col = len(headers) + 1
+        sheet.cell(row=header_row_idx, column=new_col, value="receiving documents")
+        docs_idx = new_col
+        
+    return docs_idx
+
+
 def update_excel_records(file_path, sheet_name, header_row_idx, updates):
     wb = openpyxl.load_workbook(file_path)
     if not sheet_name or sheet_name not in wb.sheetnames:
@@ -1351,6 +1372,121 @@ def link_shipping_images():
     except Exception as e:
         print(f"Error linking shipping images: {e}")
         return jsonify({'error': f"Failed to link images: {str(e)}"}), 500
+
+
+@app.route('/api/receiving-documents')
+def get_receiving_documents():
+    res = fetch_from_scanner_api('/api/receiving-documents')
+    if not res.get('success'):
+        return jsonify({'error': f"Failed to fetch documents from scanner app: {res.get('error')}"}), 500
+    return jsonify({'success': True, 'documents': res.get('documents', [])})
+
+
+@app.route('/api/link-receiving-documents', methods=['POST'])
+def link_receiving_documents():
+    import base64
+    import os
+    
+    data = request.json
+    if not data or 'document_ids' not in data or 'folder_path' not in data:
+        return jsonify({'error': 'Missing required parameters'}), 400
+        
+    document_ids = data['document_ids']
+    folder_path = data['folder_path'].strip()
+    row_id = data.get('row_id')
+    customer_po = data.get('customer_po', '').strip() or "document"
+    rms_po = data.get('rms_po', '').strip()
+    
+    if not document_ids:
+        return jsonify({'error': 'No documents selected'}), 400
+    if not folder_path:
+        return jsonify({'error': 'Folder path cannot be empty'}), 400
+        
+    try:
+        try:
+            os.makedirs(folder_path, exist_ok=True)
+        except Exception as e_fs:
+            return jsonify({'error': f"Failed to access/create directory {folder_path}: {str(e_fs)}"}), 500
+            
+        # Fetch all documents via Next.js API
+        res = fetch_from_scanner_api('/api/receiving-documents')
+        if not res.get('success'):
+            return jsonify({'error': f"Failed to fetch documents: {res.get('error')}"}), 500
+            
+        documents = {d['id']: d for d in res.get('documents', [])}
+        
+        import time
+        saved_count = 0
+        saved_file_paths = []
+        linked_ids = []
+        
+        for idx, doc_id in enumerate(document_ids):
+            doc = documents.get(doc_id)
+            if not doc:
+                continue
+                
+            pdf_data_url = doc.get('pdf', '')
+            if not pdf_data_url or ',' not in pdf_data_url:
+                continue
+                
+            # Decode base64
+            header, base64_data = pdf_data_url.split(',', 1)
+            pdf_bytes = base64.b64decode(base64_data)
+            
+            # Save locally as PDF
+            timestamp = int(time.time())
+            filename = f"doc_{timestamp}_{idx}_{doc_id}.pdf"
+            file_path = os.path.join(folder_path, filename)
+            
+            with open(file_path, 'wb') as f:
+                f.write(pdf_bytes)
+            saved_count += 1
+            saved_file_paths.append(file_path)
+            linked_ids.append(doc_id)
+            
+        # Call Next.js API to delete these linked documents from MongoDB
+        if linked_ids:
+            del_res = fetch_from_scanner_api('/api/receiving-documents', method='POST', payload={
+                'action': 'delete',
+                'document_ids': linked_ids
+            })
+            if not del_res.get('success'):
+                print(f"Warning: Failed to delete linked documents from scanner app: {del_res.get('error')}")
+                
+        # Construct and write Excel hyperlink formulas to current selected Excel spreadsheet (CURRENT_DB_PATH / CURRENT_SHEET)
+        if saved_file_paths and row_id and os.path.exists(CURRENT_DB_PATH):
+            formulas = []
+            label_prefix = f"{customer_po}_{rms_po}" if rms_po else customer_po
+            for i, fp in enumerate(saved_file_paths):
+                win_path = os.path.normpath(fp).replace('/', '\\')
+                file_url = f"file:///{win_path}"
+                friendly_name = f"{label_prefix}.pdf" if len(saved_file_paths) == 1 else f"{label_prefix}_{i + 1}.pdf"
+                formulas.append(f'HYPERLINK("{file_url}", "{friendly_name}")')
+                
+            wb = openpyxl.load_workbook(CURRENT_DB_PATH)
+            sheet = wb[CURRENT_SHEET] if CURRENT_SHEET in wb.sheetnames else wb.active
+            
+            docs_col = ensure_receiving_documents_header_excel(sheet, CURRENT_HEADER_ROW)
+            cell = sheet.cell(row=int(row_id), column=docs_col)
+            existing_val = cell.value
+            
+            if existing_val and isinstance(existing_val, str) and existing_val.strip().startswith('='):
+                combined_val = existing_val.strip() + " & \", \" & " + " & \", \" & ".join(formulas)
+            else:
+                combined_val = "=" + " & \", \" & ".join(formulas)
+                
+            cell.value = combined_val
+            
+            wb.save(CURRENT_DB_PATH)
+            wb.close()
+            
+        return jsonify({
+            'success': True,
+            'message': f"Successfully linked {saved_count} document(s) to receiving. Saved in {folder_path}."
+        })
+    except Exception as e:
+        print(f"Error linking receiving documents: {e}")
+        return jsonify({'error': f"Failed to link documents: {str(e)}"}), 500
 
 
 @app.route('/api/browse-directory', methods=['POST'])

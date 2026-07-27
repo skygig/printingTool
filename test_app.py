@@ -634,6 +634,65 @@ class TestDocumentGeneratorApp(unittest.TestCase):
             })
             print("  /api/link-shipping-images POST verified.")
 
+    @unittest.mock.patch('app.fetch_from_scanner_api')
+    def test_receiving_documents_flow(self, mock_fetch):
+        print("Testing /api/receiving-documents and /api/link-receiving-documents endpoints...")
+        
+        mock_doc = {
+            'id': '64b0f9f3f9f3f9f3f9f3f9f4',
+            'pdf': 'data:application/pdf;base64,dGVzdA==',
+            'pagesCount': 2,
+            'capturedAt': '2026-07-28T04:00:00',
+            'username': 'raj@rmsint.net'
+        }
+        
+        # Configure fetch_from_scanner_api return value for GET /api/receiving-documents
+        mock_fetch.return_value = {
+            'success': True,
+            'documents': [mock_doc]
+        }
+        
+        # 1. Test GET /api/receiving-documents
+        response = self.app.get('/api/receiving-documents')
+        self.assertEqual(response.status_code, 200)
+        res_data = json.loads(response.data)
+        self.assertTrue(res_data['success'])
+        self.assertEqual(len(res_data['documents']), 1)
+        self.assertEqual(res_data['documents'][0]['id'], '64b0f9f3f9f3f9f3f9f3f9f4')
+        print("  /api/receiving-documents GET verified.")
+        
+        # 2. Test POST /api/link-receiving-documents
+        with unittest.mock.patch('os.makedirs') as mock_makedirs, \
+             unittest.mock.patch('builtins.open', unittest.mock.mock_open()) as mock_file:
+            
+            payload = {
+                'document_ids': ['64b0f9f3f9f3f9f3f9f3f9f4'],
+                'folder_path': 'Z:/receiving_captures/Test Customer_PO12345_RMS99',
+                'row_id': 2,
+                'customer_po': 'PO12345',
+                'rms_po': 'RMS99'
+            }
+            
+            response = self.app.post(
+                '/api/link-receiving-documents',
+                data=json.dumps(payload),
+                content_type='application/json'
+            )
+            
+            self.assertEqual(response.status_code, 200)
+            res_data = json.loads(response.data)
+            self.assertTrue(res_data['success'])
+            self.assertIn('Successfully linked 1 document(s)', res_data['message'])
+            
+            mock_makedirs.assert_called_once_with('Z:/receiving_captures/Test Customer_PO12345_RMS99', exist_ok=True)
+            mock_file.assert_called_once()
+            
+            mock_fetch.assert_any_call('/api/receiving-documents', method='POST', payload={
+                'action': 'delete',
+                'document_ids': ['64b0f9f3f9f3f9f3f9f3f9f4']
+            })
+            print("  /api/link-receiving-documents POST verified.")
+
     def test_completed_record_update_restriction(self):
         print("Testing completed record update restriction for non-admin vs admin...")
         # 1. Login as employee

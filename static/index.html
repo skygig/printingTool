@@ -376,19 +376,16 @@
                             </div>
                         </div>
 
-                        <div class="form-section-title">Photo Upload</div>
+                        <div class="form-section-title">Receiving Documents</div>
                         <div class="form-grid">
                             <div class="form-group span-2">
-                                <label for="rec-photo-file">Select Photo</label>
-                                <input type="file" id="rec-photo-file" accept="image/*" style="display: none;">
                                 <div style="display: flex; gap: 12px; align-items: center;">
-                                    <button type="button" id="btn-upload-photo" class="btn btn-secondary" style="width: auto;">
-                                        📷 Choose Photo
+                                    <button type="button" id="btn-capture-documents-popup" class="btn btn-secondary" style="width: auto; font-size: 13px; font-weight: 600;">
+                                        📷 Capture Documents
                                     </button>
-                                    <input type="text" id="rec-photo" placeholder="Photo filename (saved in photo column)" readonly style="flex-grow: 1;">
                                 </div>
-                                <div id="photo-preview-container" class="hidden" style="margin-top: 10px; border: 1px solid var(--card-border); border-radius: 12px; padding: 6px; display: inline-block; background: var(--input-bg);">
-                                    <img id="photo-preview" src="" alt="Uploaded Preview" style="max-height: 120px; border-radius: 8px; display: block;">
+                                <div id="linked-receiving-documents-container" class="hidden" style="margin-top: 10px; border: 1px dashed var(--card-border); border-radius: 12px; padding: 8px; background: var(--input-bg);">
+                                    <!-- Dynamic list of linked receiving documents -->
                                 </div>
                             </div>
                         </div>
@@ -508,7 +505,7 @@
                         <div class="form-group">
                             <label for="oe-invoice-status">Invoice Status</label>
                             <select id="oe-invoice-status">
-                                <option value="" selected>Not Invoiced</option>
+                                <option value="" selected>To Be Invoiced</option>
                                 <option value="Invoiced">Invoiced</option>
                                 <option value="Delivered">Delivered</option>
                                 <option value="Cancelled">Cancelled</option>
@@ -615,6 +612,43 @@
                 <button type="button" class="btn btn-secondary" id="btn-refresh-captures" style="width: auto;">🔄 Refresh</button>
                 <button type="button" class="btn btn-primary" id="btn-link-images" style="width: auto; margin-left: auto;" disabled>
                     🔗 Link images to current shipping
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Receiving Documents Modal -->
+    <div id="receiving-documents-modal" class="modal hidden">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h3>Select Receiving Documents</h3>
+                <span class="close-modal" id="close-receiving-documents-modal">&times;</span>
+            </div>
+            <div class="modal-body">
+                <!-- Inbound Destination Path Section -->
+                <div style="margin-bottom: 20px; border-bottom: 1px solid #e2e8f0; padding-bottom: 18px;">
+                    <label style="display: block; font-size: 13px; font-weight: 600; color: #1e293b; margin-bottom: 8px;">
+                        Inbound Receiving Documents Destination Path
+                    </label>
+                    <div style="display: flex; gap: 8px; align-items: center;">
+                        <input type="text" id="receiving_documents_path" style="flex-grow: 1; margin: 0; font-family: monospace; font-size: 12px; height: 38px; background: #ffffff; border: 1px solid #cbd5e1; color: #1e293b; padding: 0 12px; border-radius: 8px; outline: none;" placeholder="Folder Path...">
+                        <button type="button" class="btn btn-secondary" id="btn-browse-receiving-documents-folder" style="width: auto; padding: 0 16px; margin: 0; height: 38px; display: flex; align-items: center; justify-content: center; gap: 6px; font-size: 13px; white-space: nowrap; background: #f8fafc; border: 1px solid #cbd5e1; color: #1e293b;">
+                            📂 Browse
+                        </button>
+                    </div>
+                </div>
+
+                <p style="font-size: 13px; color: #64748b; margin-bottom: 15px;">
+                    Select captured documents to link to this receiving record:
+                </p>
+                <div id="receiving-documents-grid" class="captures-grid">
+                    <!-- Captured documents will load here dynamically -->
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" id="btn-refresh-receiving-documents" style="width: auto;">🔄 Refresh</button>
+                <button type="button" class="btn btn-primary" id="btn-link-receiving-documents" style="width: auto; margin-left: auto;" disabled>
+                    🔗 Link Documents
                 </button>
             </div>
         </div>

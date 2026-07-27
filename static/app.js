@@ -57,37 +57,21 @@ function isReceivingGroupCompleted(recordOrGroup) {
 }
 
 function getShippingInvoiceStatus(rec, currentTrackingInput = '') {
-    if (!rec) return { statusClass: 'pending', statusLabel: 'Not Invoiced' };
+    if (!rec) return { statusClass: 'to-be-invoiced', statusLabel: 'To Be Invoiced' };
     const rawStatus = (rec.invoice_status || '').trim();
     if (rawStatus.toLowerCase() === 'invoiced') {
         return { statusClass: 'invoiced', statusLabel: rawStatus || 'Invoiced' };
     }
-
-    const trackingInInput = (currentTrackingInput || '').trim();
-    const hasTracking = isShippingRecordCompleted(rec) || trackingInInput !== '';
-
-    if (hasTracking) {
-        return { statusClass: 'to-be-invoiced', statusLabel: 'To be Invoiced' };
-    }
-
-    return { statusClass: 'pending', statusLabel: rawStatus || 'Not Invoiced' };
+    return { statusClass: 'to-be-invoiced', statusLabel: 'To Be Invoiced' };
 }
 
 function getReceivingInvoiceStatus(rec, currentTrackingInput = '') {
-    if (!rec) return { statusClass: 'pending', statusLabel: 'Not Invoiced' };
+    if (!rec) return { statusClass: 'to-be-invoiced', statusLabel: 'To Be Invoiced' };
     const rawStatus = (rec.invoice_status || '').trim();
     if (rawStatus.toLowerCase() === 'invoiced') {
         return { statusClass: 'invoiced', statusLabel: rawStatus || 'Invoiced' };
     }
-
-    const trackingInInput = (currentTrackingInput || '').trim();
-    const hasTracking = isReceivingRecordCompleted(rec) || trackingInInput !== '';
-
-    if (hasTracking) {
-        return { statusClass: 'to-be-invoiced', statusLabel: 'To be Invoiced' };
-    }
-
-    return { statusClass: 'pending', statusLabel: rawStatus || 'Not Invoiced' };
+    return { statusClass: 'to-be-invoiced', statusLabel: 'To Be Invoiced' };
 }
 
 function setContainerControlsState(containerElement, disabled, exceptIds = []) {
@@ -345,6 +329,19 @@ window.addEventListener('DOMContentLoaded', () => {
     if (btnLinkImages) btnLinkImages.addEventListener('click', linkImagesHandler);
     if (btnBrowseCapturesFolder) btnBrowseCapturesFolder.addEventListener('click', handleBrowseCapturesFolder);
     if (inputCustomerPo) inputCustomerPo.addEventListener('input', updateCapturesPath);
+
+    const btnCaptureDocumentsPopup = document.getElementById('btn-capture-documents-popup');
+    const closeReceivingDocumentsModal = document.getElementById('close-receiving-documents-modal');
+    const btnRefreshReceivingDocuments = document.getElementById('btn-refresh-receiving-documents');
+    const btnLinkReceivingDocuments = document.getElementById('btn-link-receiving-documents');
+    const btnBrowseReceivingDocumentsFolder = document.getElementById('btn-browse-receiving-documents-folder');
+
+    if (btnCaptureDocumentsPopup) btnCaptureDocumentsPopup.addEventListener('click', () => openReceivingDocumentsModalHandler());
+    if (closeReceivingDocumentsModal) closeReceivingDocumentsModal.addEventListener('click', closeReceivingDocumentsModalHandler);
+    if (btnRefreshReceivingDocuments) btnRefreshReceivingDocuments.addEventListener('click', refreshReceivingDocumentsHandler);
+    if (btnLinkReceivingDocuments) btnLinkReceivingDocuments.addEventListener('click', linkReceivingDocumentsHandler);
+    if (btnBrowseReceivingDocumentsFolder) btnBrowseReceivingDocumentsFolder.addEventListener('click', handleBrowseReceivingDocumentsFolder);
+
     btnShowInFolder.addEventListener('click', openOutputsFolder);
 
     if (inputCustomerEmail) {
@@ -2406,20 +2403,28 @@ function handleReceiveAction() {
     document.getElementById('rec-l').value = firstRec.inbound_l || '';
     document.getElementById('rec-w').value = firstRec.inbound_w || '';
     document.getElementById('rec-h').value = firstRec.inbound_h || '';
-    document.getElementById('rec-photo').value = firstRec.photo || '';
     
-    // Photo preview setup
-    const photoVal = firstRec.photo || '';
-    const previewContainer = document.getElementById('photo-preview-container');
-    const previewImg = document.getElementById('photo-preview');
-    if (photoVal) {
-        previewImg.src = photoVal.startsWith('/uploads/') ? photoVal : '/uploads/' + photoVal;
-        previewContainer.classList.remove('hidden');
-        uploadedPhotoName = photoVal;
-    } else {
-        previewImg.src = '';
-        previewContainer.classList.add('hidden');
-        uploadedPhotoName = '';
+    // Render linked receiving documents
+    const docsContainer = document.getElementById('linked-receiving-documents-container');
+    if (docsContainer) {
+        docsContainer.innerHTML = '';
+        const docs = firstRec.receiving_documents || [];
+        if (docs.length > 0) {
+            docsContainer.classList.remove('hidden');
+            docs.forEach(doc => {
+                const item = document.createElement('div');
+                item.style.cssText = 'display: flex; align-items: center; justify-content: space-between; padding: 6px 10px; font-size: 12px; font-family: monospace; border-bottom: 1px dashed var(--card-border); background: var(--card-bg); border-radius: 6px; margin-top: 4px;';
+                const winPath = doc.path.replace('file:///', '');
+                item.innerHTML = `
+                    <a href="${doc.path}" target="_blank" style="color: var(--accent-primary); font-weight: 600; text-decoration: underline;" title="${winPath}">
+                        📄 ${doc.name}
+                    </a>
+                `;
+                docsContainer.appendChild(item);
+            });
+        } else {
+            docsContainer.classList.add('hidden');
+        }
     }
     
     // Populate dropdown selection for reports
@@ -2829,6 +2834,231 @@ function linkImagesHandler() {
         if (btnLinkImages) {
             btnLinkImages.innerHTML = `🔗 Link images to current shipping`;
             btnLinkImages.disabled = false;
+        }
+    });
+}
+
+// Receiving Documents Modal Handlers
+let selectedReceivingDocIds = new Set();
+let currentReceivingItem = null;
+
+function openReceivingDocumentsModalHandler(item = null) {
+    const activeRecs = (typeof activeReceivingRecords !== 'undefined' && activeReceivingRecords.length > 0) ? activeReceivingRecords[0] : selectedRecord;
+    const targetItem = item || activeRecs;
+    if (!targetItem) {
+        showToast("Error", "No receiving record selected.", null, true);
+        return;
+    }
+    currentReceivingItem = targetItem;
+    
+    selectedReceivingDocIds.clear();
+    const btnLink = document.getElementById('btn-link-receiving-documents');
+    if (btnLink) {
+        btnLink.disabled = true;
+    }
+    const receivingDocsModal = document.getElementById('receiving-documents-modal');
+    if (receivingDocsModal) {
+        receivingDocsModal.classList.remove('hidden');
+    }
+    updateReceivingDocumentsPath();
+    loadReceivingDocuments();
+}
+
+function closeReceivingDocumentsModalHandler() {
+    const receivingDocsModal = document.getElementById('receiving-documents-modal');
+    if (receivingDocsModal) {
+        receivingDocsModal.classList.add('hidden');
+    }
+}
+
+function refreshReceivingDocumentsHandler() {
+    loadReceivingDocuments();
+}
+
+function loadReceivingDocuments() {
+    const grid = document.getElementById('receiving-documents-grid');
+    if (!grid) return;
+    
+    grid.innerHTML = `<div style="grid-column: 1/-1; text-align: center; padding: 40px; color: var(--text-secondary);">⏳ Loading documents...</div>`;
+    
+    fetch('/api/receiving-documents')
+    .then(res => res.json())
+    .then(data => {
+        if (!data.success) {
+            throw new Error(data.error || "Failed to fetch receiving documents");
+        }
+        
+        const docs = data.documents || [];
+        if (docs.length === 0) {
+            grid.innerHTML = `<div style="grid-column: 1/-1; text-align: center; padding: 40px; color: var(--text-secondary);">📄 No receiving documents found in database.</div>`;
+            return;
+        }
+        
+        grid.innerHTML = '';
+        docs.forEach(doc => {
+            const card = document.createElement('div');
+            card.className = `capture-card ${selectedReceivingDocIds.has(doc.id) ? 'selected' : ''}`;
+            card.setAttribute('data-id', doc.id);
+            
+            let timeStr = doc.capturedAt;
+            try {
+                const date = new Date(doc.capturedAt);
+                timeStr = date.toLocaleString();
+            } catch(e) {}
+            
+            const pageBadge = doc.pagesCount ? `${doc.pagesCount} Page${doc.pagesCount > 1 ? 's' : ''}` : 'Document';
+            
+            card.innerHTML = `
+                <div class="capture-image-wrapper" style="background: #1e293b; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px;">
+                    <span style="font-size: 42px;">📄</span>
+                    <span style="font-size: 11px; font-weight: bold; color: #60a5fa; background: rgba(59, 130, 246, 0.2); padding: 2px 8px; border-radius: 4px;">${pageBadge}</span>
+                </div>
+                <div class="capture-details">
+                    <span class="capture-meta-item user-badge">${doc.username || 'unknown'}</span>
+                    <span class="capture-meta-item time-label">📅 ${timeStr}</span>
+                </div>
+            `;
+            
+            card.addEventListener('click', () => {
+                const id = doc.id;
+                if (selectedReceivingDocIds.has(id)) {
+                    selectedReceivingDocIds.delete(id);
+                    card.classList.remove('selected');
+                } else {
+                    selectedReceivingDocIds.add(id);
+                    card.classList.add('selected');
+                }
+                
+                const btnLink = document.getElementById('btn-link-receiving-documents');
+                if (btnLink) {
+                    btnLink.disabled = selectedReceivingDocIds.size === 0;
+                }
+            });
+            
+            grid.appendChild(card);
+        });
+    })
+    .catch(err => {
+        console.error("Load Receiving Documents Error:", err);
+        grid.innerHTML = `<div style="grid-column: 1/-1; text-align: center; padding: 40px; color: #f87171;">⚠️ Error: ${err.message || "Failed to load documents"}</div>`;
+    });
+}
+
+let customReceivingBaseDirectory = "";
+
+function updateReceivingDocumentsPath() {
+    const rec = currentReceivingItem || ((typeof activeReceivingRecords !== 'undefined' && activeReceivingRecords.length > 0) ? activeReceivingRecords[0] : null) || selectedRecord;
+    if (!rec) return;
+    
+    const customerName = (rec.customer || '').trim();
+    const customerPo = (rec.customer_po || '').trim();
+    const rmsPo = (rec.rms_po || '').trim();
+
+    const cleanCustomer = customerName.replace(/[^a-zA-Z0-9\s-_]/g, '').trim() || 'Customer';
+    const cleanPo = customerPo.replace(/[^a-zA-Z0-9\s-_]/g, '').trim() || 'PO';
+    const cleanRms = rmsPo.replace(/[^a-zA-Z0-9\s-_]/g, '').trim() || 'RMS';
+
+    const folderName = `${cleanCustomer}_${cleanPo}_${cleanRms}`;
+    
+    const baseDir = customReceivingBaseDirectory || "Z:/receiving_captures";
+    const finalPath = `${baseDir}/${folderName}`;
+    
+    const inputPath = document.getElementById('receiving_documents_path');
+    if (inputPath) {
+        inputPath.value = finalPath;
+    }
+}
+
+function handleBrowseReceivingDocumentsFolder() {
+    const btnBrowse = document.getElementById('btn-browse-receiving-documents-folder');
+    if (btnBrowse) {
+        btnBrowse.disabled = true;
+        btnBrowse.innerHTML = `⏳ Browsing...`;
+    }
+    
+    fetch('/api/browse-directory', {
+        method: 'POST'
+    })
+    .then(res => res.json())
+    .then(data => {
+        if (btnBrowse) {
+            btnBrowse.disabled = false;
+            btnBrowse.innerHTML = `📂 Browse`;
+        }
+        
+        if (data.success && data.directory) {
+            customReceivingBaseDirectory = data.directory;
+            updateReceivingDocumentsPath();
+            showToast("Directory Updated", `Base directory set to: ${data.directory}`, null, false);
+        } else if (data.error) {
+            showToast("Browse Error", data.error, null, true);
+        }
+    })
+    .catch(err => {
+        console.error("Browse Directory Error:", err);
+        showToast("Error", "Could not trigger local directory selector.", null, true);
+        if (btnBrowse) {
+            btnBrowse.disabled = false;
+            btnBrowse.innerHTML = `📂 Browse`;
+        }
+    });
+}
+
+function linkReceivingDocumentsHandler() {
+    const rec = currentReceivingItem || ((typeof activeReceivingRecords !== 'undefined' && activeReceivingRecords.length > 0) ? activeReceivingRecords[0] : null) || selectedRecord;
+    if (!rec) return;
+    if (selectedReceivingDocIds.size === 0) return;
+    
+    const pathEl = document.getElementById('receiving_documents_path');
+    const folderPath = (pathEl ? pathEl.value : '').trim();
+    if (!folderPath) {
+        showToast("Validation Error", "Please ensure the destination folder path is specified.", null, true);
+        return;
+    }
+    
+    const btnLink = document.getElementById('btn-link-receiving-documents');
+    if (btnLink) {
+        btnLink.disabled = true;
+        btnLink.innerHTML = `⏳ Linking...`;
+    }
+    
+    fetch('/api/link-receiving-documents', {
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+            document_ids: Array.from(selectedReceivingDocIds),
+            folder_path: folderPath,
+            row_id: rec.row_id,
+            customer_po: rec.customer_po || '',
+            rms_po: rec.rms_po || '',
+            customer_name: rec.customer || ''
+        })
+    })
+    .then(res => res.json())
+    .then(data => {
+        if (btnLink) {
+            btnLink.innerHTML = `🔗 Link Documents`;
+        }
+        
+        if (data.success) {
+            showToast("Linked Successfully", data.message, null, false);
+            closeReceivingDocumentsModalHandler();
+            loadDatabase();
+        } else {
+            showToast("Linking Error", data.error || "Failed to link documents", null, true);
+            if (btnLink) {
+                btnLink.disabled = false;
+            }
+        }
+    })
+    .catch(err => {
+        console.error("Link Documents Error:", err);
+        showToast("Server Error", "An error occurred while linking documents.", null, true);
+        if (btnLink) {
+            btnLink.innerHTML = `🔗 Link Documents`;
+            btnLink.disabled = false;
         }
     });
 }
