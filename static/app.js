@@ -971,8 +971,9 @@ function selectRow(record, trElement) {
         groupRecords = records.filter(r => (r.customer_po || '').trim() === po);
     }
     
-    // Populate header info listing all RMS POs in group
-    poTitle.textContent = groupRecords.map(r => r.rms_po || 'N/A').join(', ');
+    // Populate header info listing Customer PO for group
+    const custPo = [...new Set(groupRecords.map(r => r.customer_po).filter(Boolean))].join(', ') || record.customer_po || 'N/A';
+    poTitle.textContent = custPo;
     
     // Map customer standard address & notes templates
     let customerType = 'DEFAULT';
@@ -2391,7 +2392,9 @@ function handleReceiveAction() {
     editorContent.classList.remove('hidden');
     
     const poTitle = document.getElementById('receiving-po-title');
-    poTitle.textContent = activeReceivingRecords.length;
+    if (poTitle) {
+        poTitle.textContent = activeReceivingRecords.length;
+    }
     
     // Reset/Pre-fill fields from the first selected record
     const firstRec = activeReceivingRecords[0];
