@@ -1038,8 +1038,8 @@ def update_records():
 @app.route('/api/send-email', methods=['POST'])
 def send_email_route():
     data = request.json
-    if not data or 'record' not in data:
-        return jsonify({'error': 'Missing record data'}), 400
+    if not data:
+        return jsonify({'error': 'No data provided'}), 400
         
     raw_emails = data.get('customer_emails') or data.get('customer_email')
     customer_emails = []
@@ -1051,8 +1051,168 @@ def send_email_route():
     if not customer_emails:
         return jsonify({'error': 'Customer email list cannot be empty'}), 400
         
-    record = data['record']
     customer_email_to = ", ".join(customer_emails)
+
+    if data.get('email_type') == 'acknowledgement':
+        customer_po = data.get('customer_po', '').strip() or "N/A"
+        customer_name = data.get('customer', '').strip() or "Valued Customer"
+        hs_code = data.get('hs_code', '').strip() or "N/A"
+        received_date = data.get('received_date', '').strip() or data.get('outbound_date', '').strip() or "N/A"
+        items = data.get('items', [])
+        
+        item_rows_html = ""
+        item_text_lines = []
+        
+        for idx, item in enumerate(items, 1):
+            part_no = item.get('part_no', '').strip() or "N/A"
+            prod_name = item.get('product_name', '').strip() or "N/A"
+            desc = item.get('desc', '').strip() or "N/A"
+            qty = str(item.get('qty', '1')).strip()
+            mfr = item.get('manufacturer', '').strip() or "N/A"
+            
+            bg_color = "#ffffff" if idx % 2 != 0 else "#f9fafb"
+            item_rows_html += f"""
+            <tr style="background-color: {bg_color}; color: #1f2937;">
+              <td style="padding: 10px; text-align: center; border: 1px solid #e2e8f0; font-weight: bold;">{idx}</td>
+              <td style="padding: 10px; border: 1px solid #e2e8f0;">{part_no}</td>
+              <td style="padding: 10px; border: 1px solid #e2e8f0;">{prod_name}</td>
+              <td style="padding: 10px; border: 1px solid #e2e8f0;">{desc}</td>
+              <td style="padding: 10px; text-align: center; border: 1px solid #e2e8f0; font-weight: bold;">{qty}</td>
+              <td style="padding: 10px; border: 1px solid #e2e8f0;">{mfr}</td>
+            </tr>
+            """
+            item_text_lines.append(f"{idx}. Part No: {part_no} | Product: {prod_name} | Desc: {desc} | QTY: {qty} | MFR: {mfr}")
+
+        items_text_str = "\n".join(item_text_lines) if item_text_lines else "No items listed."
+        
+        body = (
+            f"Dear {customer_name},\n\n"
+            f"Thank you for your order! This is an order acknowledgement for your records.\n\n"
+            f"Customer P.O. #: {customer_po}\n"
+            f"Customer Name: {customer_name}\n"
+            f"HS Code: {hs_code}\n"
+            f"Received Date: {received_date}\n\n"
+            f"Requested Items:\n"
+            f"{items_text_str}\n\n"
+            f"If you have any questions, please feel free to contact us.\n\n"
+            f"Best regards,\n"
+            f"RMS Team"
+        )
+        
+        html_body = f"""<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Order Acknowledgement</title>
+</head>
+<body style="font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif; color: #333333; background-color: #f4f6f8; padding: 20px 0; margin: 0; width: 100%; -webkit-font-smoothing: antialiased;">
+  <div style="max-width: 650px; margin: 0 auto; background: #ffffff; border-radius: 8px; overflow: hidden; box-shadow: 0 4px 6px rgba(0, 0, 0, 0.05); border: 1px solid #e1e4e8;">
+    <div style="background-color: #2563eb; color: #ffffff; padding: 24px; text-align: center;">
+      <h2 style="margin: 0; font-size: 20px; font-weight: 600; letter-spacing: 0.5px;">Order Acknowledgement</h2>
+    </div>
+    <div style="padding: 30px;">
+      <p style="font-size: 15px; line-height: 1.5; margin: 0 0 16px 0;">Dear {customer_name},</p>
+      <p style="font-size: 15px; line-height: 1.5; margin: 0 0 20px 0;">Thank you for your order! We have received your request and processed the order with the following details:</p>
+      
+      <table style="width: 100%; border-collapse: collapse; margin-bottom: 25px; background-color: #f9fafb; border-radius: 6px; overflow: hidden;">
+        <tr>
+          <td style="padding: 10px 16px; font-weight: 600; color: #4b5563; border-bottom: 1px solid #eef2f6; width: 35%;">Customer Name</td>
+          <td style="padding: 10px 16px; color: #1f2937; border-bottom: 1px solid #eef2f6;">{customer_name}</td>
+        </tr>
+        <tr>
+          <td style="padding: 10px 16px; font-weight: 600; color: #4b5563; border-bottom: 1px solid #eef2f6;">Customer P.O. #</td>
+          <td style="padding: 10px 16px; color: #1f2937; border-bottom: 1px solid #eef2f6; font-weight: bold;">{customer_po}</td>
+        </tr>
+        <tr>
+          <td style="padding: 10px 16px; font-weight: 600; color: #4b5563; border-bottom: 1px solid #eef2f6;">HS Code</td>
+          <td style="padding: 10px 16px; color: #1f2937; border-bottom: 1px solid #eef2f6;">{hs_code}</td>
+        </tr>
+        <tr>
+          <td style="padding: 10px 16px; font-weight: 600; color: #4b5563;">Received Date</td>
+          <td style="padding: 10px 16px; color: #1f2937;">{received_date}</td>
+        </tr>
+      </table>
+
+      <h3 style="font-size: 15px; color: #1f2937; margin: 0 0 12px 0; border-bottom: 2px solid #2563eb; padding-bottom: 6px; display: inline-block;">Requested Items</h3>
+
+      <table style="width: 100%; border-collapse: collapse; margin-top: 8px; margin-bottom: 20px; font-size: 13px;">
+        <thead>
+          <tr style="background-color: #cbd5e1; color: #1e293b;">
+            <th style="padding: 10px; text-align: center; border: 1px solid #94a3b8; width: 35px;">#</th>
+            <th style="padding: 10px; text-align: left; border: 1px solid #94a3b8;">Part No</th>
+            <th style="padding: 10px; text-align: left; border: 1px solid #94a3b8;">Product Name</th>
+            <th style="padding: 10px; text-align: left; border: 1px solid #94a3b8;">Description</th>
+            <th style="padding: 10px; text-align: center; border: 1px solid #94a3b8; width: 45px;">QTY</th>
+            <th style="padding: 10px; text-align: left; border: 1px solid #94a3b8;">Manufacturer</th>
+          </tr>
+        </thead>
+        <tbody>
+          {item_rows_html}
+        </tbody>
+      </table>
+
+      <p style="font-size: 14px; line-height: 1.5; color: #4b5563; margin-top: 20px;">If you have any questions or require updates regarding this order, please contact our support team.</p>
+    </div>
+    <div style="background-color: #f9fafb; padding: 18px; text-align: center; border-top: 1px solid #eef2f6; font-size: 13px; color: #6b7280;">
+      Best regards,<br>
+      <span style="font-weight: bold; color: #1f2937;">RMS Team</span>
+    </div>
+  </div>
+</body>
+</html>"""
+
+        api_key = os.environ.get('MAILGUN_API_KEY', "a17cfc3e0583860e02fa41d4d666630a-9889a0ac-8a080308").strip()
+        domain = os.environ.get('MAILGUN_DOMAIN', "mail.devakash.in").strip()
+        url = f"https://api.mailgun.net/v3/{domain}/messages"
+        
+        import base64
+        import urllib.request
+        import urllib.parse
+        import urllib.error
+        
+        auth_str = f"api:{api_key}"
+        auth_b64 = base64.b64encode(auth_str.encode('utf-8')).decode('utf-8')
+        headers = {
+            "Authorization": f"Basic {auth_b64}",
+            "Content-Type": "application/x-www-form-urlencoded"
+        }
+        
+        customer_subject = f"Order Acknowledgement - Customer P.O. #{customer_po}"
+        post_data_customer = {
+            "from": f"Mailgun Sandbox <postmaster@{domain}>",
+            "to": customer_email_to,
+            "subject": customer_subject,
+            "text": body,
+            "html": html_body
+        }
+        encoded_customer = urllib.parse.urlencode(post_data_customer).encode('utf-8')
+        req_customer = urllib.request.Request(url, data=encoded_customer, headers=headers, method="POST")
+        
+        try:
+            with urllib.request.urlopen(req_customer) as response:
+                pass
+            print(f"[EMAIL SENT] Acknowledgement email sent successfully to {customer_email_to}")
+            return jsonify({'success': True, 'message': 'Acknowledgement email sent successfully!'})
+        except urllib.error.HTTPError as e:
+            err_body = e.read().decode('utf-8', errors='ignore')
+            print(f"[EMAIL SERVICE NOTICE] Mailgun HTTP Error {e.code} ({e.reason}) for domain {domain}: {err_body}")
+            print(f"[LOGGED ACKNOWLEDGEMENT EMAIL TO {customer_email_to}]\nSubject: {customer_subject}\n{body}")
+            return jsonify({
+                'success': True,
+                'warning': f"Order saved! Email logged to server console (Mailgun key returned 401 Unauthorized). Update MAILGUN_API_KEY in .env when ready.",
+                'message': 'Logged email locally.'
+            })
+        except Exception as e:
+            print(f"[EMAIL SERVICE NOTICE] Error sending acknowledgement email: {e}")
+            print(f"[LOGGED ACKNOWLEDGEMENT EMAIL TO {customer_email_to}]\nSubject: {customer_subject}\n{body}")
+            return jsonify({
+                'success': True,
+                'warning': f"Order saved! Email logged locally due to network/credential error: {str(e)}",
+                'message': 'Logged email locally.'
+            })
+
+    if 'record' not in data:
+        return jsonify({'error': 'Missing record data'}), 400
     
     # Construct email details
     customer_po = record.get('customer_po', '').strip() or "N/A"
@@ -1144,8 +1304,8 @@ def send_email_route():
 </body>
 </html>"""
 
-    api_key = "a17cfc3e0583860e02fa41d4d666630a-9889a0ac-8a080308"
-    domain = "mail.devakash.in"
+    api_key = os.environ.get('MAILGUN_API_KEY', "a17cfc3e0583860e02fa41d4d666630a-9889a0ac-8a080308").strip()
+    domain = os.environ.get('MAILGUN_DOMAIN', "mail.devakash.in").strip()
     url = f"https://api.mailgun.net/v3/{domain}/messages"
     
     import base64

@@ -2195,9 +2195,10 @@ function handleOrderEntrySubmit(e) {
         outbound_notes: getOeVal('oe-outbound-notes'),
     };
 
-    // Collect requested item rows
+    // Collect requested item rows & structured items for acknowledgement email
     const itemRows = document.querySelectorAll('#oe-items-tbody .oe-item-row');
     const items = [];
+    const rawItemsForEmail = [];
     
     itemRows.forEach((row, idx) => {
         const lineNum = String(idx + 1);
@@ -2227,6 +2228,17 @@ function handleOrderEntrySubmit(e) {
             line_num: lineNum,
             part_received: partReceivedVal
         });
+
+        rawItemsForEmail.push({
+            line_num: lineNum,
+            part_no: partNo,
+            product_name: productName,
+            desc: desc,
+            qty: qty,
+            manufacturer: manufacturer,
+            vendor: itemVendor,
+            notes: notes
+        });
     });
 
     const payload = {
@@ -2248,6 +2260,42 @@ function handleOrderEntrySubmit(e) {
         
         if (data.success) {
             showToast("Order Saved", "New order added to the database successfully!", null, false);
+            
+            // Send acknowledgement email if Customer Contact email is provided
+            const customerEmail = commonOrderData.customer_contact.trim();
+            if (customerEmail) {
+                fetch('/api/send-email', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json'
+                    },
+                    body: JSON.stringify({
+                        email_type: 'acknowledgement',
+                        customer_emails: customerEmail,
+                        customer: commonOrderData.customer,
+                        customer_po: commonOrderData.customer_po,
+                        hs_code: commonOrderData.hs_code,
+                        received_date: commonOrderData.received_date || commonOrderData.outbound_date,
+                        items: rawItemsForEmail
+                    })
+                })
+                .then(res => res.json())
+                .then(emailRes => {
+                    if (emailRes.success) {
+                        if (emailRes.warning) {
+                            showToast("Order Saved & Email Logged", emailRes.warning, null, false);
+                        } else {
+                            showToast("Email Sent", `Acknowledgement email sent to ${customerEmail}!`, null, false);
+                        }
+                    } else {
+                        console.warn("Acknowledgement email notice:", emailRes.error);
+                    }
+                })
+                .catch(emailErr => {
+                    console.error("Acknowledgement email error:", emailErr);
+                });
+            }
+
             form.reset();
             resetOeItemsTable();
             prefillOrderEntryDefaults();
