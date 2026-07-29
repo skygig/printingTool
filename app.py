@@ -616,44 +616,13 @@ def save_order():
     if not CURRENT_DB_PATH or not os.path.exists(CURRENT_DB_PATH):
         return jsonify({'error': 'No active database file loaded.'}), 400
         
-    # Ensure 34 columns in the exact order as defined
-    row_data = [
-        data.get('inbound_date', '').strip(),
-        data.get('rms_po', '').strip(),
-        data.get('part_received', '').strip(),
-        data.get('vendor', '').strip(),
-        data.get('promise_date', '').strip(),
-        data.get('inbound_notes', '').strip(),
-        data.get('vendor_contact', '').strip(),
-        data.get('received_date', '').strip(),
-        data.get('inbound_carrier', '').strip(),
-        data.get('inbound_tracking', '').strip(),
-        data.get('inbound_l', '').strip(),
-        data.get('inbound_w', '').strip(),
-        data.get('inbound_h', '').strip(),
-        data.get('inbound_weight', '').strip(),
-        data.get('inbound_charges', '').strip(),
-        data.get('outbound_date', '').strip(),
-        data.get('customer', '').strip(),
-        data.get('customer_po', '').strip(),
-        data.get('rms_invoice', '').strip(),
-        data.get('ship_to', '').strip(),
-        data.get('line_num', '').strip(),
-        data.get('hs_code', '').strip(),
-        data.get('shipped_date', '').strip(),
-        data.get('invoice_status', '').strip(),
-        data.get('outbound_l', '').strip(),
-        data.get('outbound_w', '').strip(),
-        data.get('outbound_h', '').strip(),
-        data.get('outbound_weight', '').strip(),
-        data.get('outbound_carrier', '').strip(),
-        data.get('outbound_tracking', '').strip(),
-        data.get('crating_charges', '').strip(),
-        data.get('shipping_charges', '').strip(),
-        data.get('customer_contact', '').strip(),
-        data.get('outbound_notes', '').strip(),
-    ]
-    
+    items = data.get('items')
+    if not items or not isinstance(items, list):
+        items = [{
+            'line_num': data.get('line_num', '1'),
+            'part_received': data.get('part_received', '')
+        }]
+
     ext = os.path.splitext(CURRENT_DB_PATH)[1].lower()
     try:
         if ext in ['.xlsx', '.xls']:
@@ -698,8 +667,51 @@ def save_order():
                         break
                         
             next_row = last_content_row + 1
-            for col_idx, val in enumerate(row_data, 1):
-                sheet.cell(row=next_row, column=col_idx, value=cast_val(val))
+            
+            for item in items:
+                line_num = str(item.get('line_num', '')).strip()
+                part_received = str(item.get('part_received', '')).strip()
+                
+                row_data = [
+                    data.get('inbound_date', '').strip(),
+                    data.get('rms_po', '').strip(),
+                    part_received,
+                    data.get('vendor', '').strip(),
+                    data.get('promise_date', '').strip(),
+                    data.get('inbound_notes', '').strip(),
+                    data.get('vendor_contact', '').strip(),
+                    data.get('received_date', '').strip(),
+                    data.get('inbound_carrier', '').strip(),
+                    data.get('inbound_tracking', '').strip(),
+                    data.get('inbound_l', '').strip(),
+                    data.get('inbound_w', '').strip(),
+                    data.get('inbound_h', '').strip(),
+                    data.get('inbound_weight', '').strip(),
+                    data.get('inbound_charges', '').strip(),
+                    data.get('outbound_date', '').strip(),
+                    data.get('customer', '').strip(),
+                    data.get('customer_po', '').strip(),
+                    data.get('rms_invoice', '').strip(),
+                    data.get('ship_to', '').strip(),
+                    line_num,
+                    data.get('hs_code', '').strip(),
+                    data.get('shipped_date', '').strip(),
+                    data.get('invoice_status', '').strip(),
+                    data.get('outbound_l', '').strip(),
+                    data.get('outbound_w', '').strip(),
+                    data.get('outbound_h', '').strip(),
+                    data.get('outbound_weight', '').strip(),
+                    data.get('outbound_carrier', '').strip(),
+                    data.get('outbound_tracking', '').strip(),
+                    data.get('crating_charges', '').strip(),
+                    data.get('shipping_charges', '').strip(),
+                    data.get('customer_contact', '').strip(),
+                    data.get('outbound_notes', '').strip(),
+                ]
+                
+                for col_idx, val in enumerate(row_data, 1):
+                    sheet.cell(row=next_row, column=col_idx, value=cast_val(val))
+                next_row += 1
                 
             wb.save(CURRENT_DB_PATH)
             wb.close()

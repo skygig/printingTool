@@ -1082,6 +1082,75 @@ body.light-theme .page-tab.active {
     grid-column: span 2;
 }
 
+/* Requested Items Table Component */
+.requested-items-container {
+    overflow-x: auto;
+    background: var(--input-bg);
+    border: 1px solid var(--card-border);
+    border-radius: 12px;
+    padding: 12px;
+    transition: var(--transition-smooth);
+}
+
+.requested-items-table {
+    width: 100%;
+    border-collapse: collapse;
+    min-width: 900px;
+}
+
+.requested-items-table th {
+    padding: 10px;
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--text-secondary);
+    background: var(--table-header-bg);
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+}
+
+.requested-items-table td {
+    padding: 6px;
+    vertical-align: middle;
+}
+
+.oe-item-row {
+    border-bottom: 1px solid var(--card-border);
+}
+
+.oe-item-row input {
+    padding: 6px 10px;
+    font-size: 12.5px;
+    background: var(--input-bg);
+    border: 1px solid var(--input-border);
+    color: var(--text-primary);
+    border-radius: 8px;
+}
+
+/* Light Theme Overrides for Requested Items */
+body.light-theme .requested-items-container {
+    background: rgba(241, 245, 249, 0.7);
+    border-color: rgba(0, 0, 0, 0.1);
+}
+
+body.light-theme .requested-items-table th {
+    background: #cbd5e1;
+    color: #334155;
+}
+
+body.light-theme .oe-item-row {
+    border-bottom-color: rgba(0, 0, 0, 0.08);
+}
+
+body.light-theme .oe-item-row input {
+    background: #ffffff;
+    border-color: rgba(0, 0, 0, 0.15);
+    color: #0f172a;
+}
+
+body.light-theme .oe-item-row input::placeholder {
+    color: #94a3b8;
+}
+
 .form-actions {
     grid-column: span 4;
     display: flex;

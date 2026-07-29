@@ -502,6 +502,11 @@ window.addEventListener('DOMContentLoaded', () => {
         });
     }
 
+    const btnAddOeItem = document.getElementById('btn-add-oe-item');
+    if (btnAddOeItem) {
+        btnAddOeItem.addEventListener('click', () => addOeItemRow());
+    }
+
     if (orderEntryForm) {
         orderEntryForm.addEventListener('submit', handleOrderEntrySubmit);
     }
@@ -510,6 +515,7 @@ window.addEventListener('DOMContentLoaded', () => {
     if (btnCancelOrder && orderEntryForm && tabDashboard) {
         btnCancelOrder.addEventListener('click', () => {
             orderEntryForm.reset();
+            resetOeItemsTable();
             tabDashboard.click();
         });
     }
@@ -2048,12 +2054,79 @@ function handleHeaderRowChange(e) {
     });
 }
 
+// Dynamic Requested Items Row Management
+function renderOeItemRow(lineNum, data = {}) {
+    const tr = document.createElement('tr');
+    tr.className = 'oe-item-row';
+    tr.setAttribute('data-line', lineNum);
+    
+    tr.innerHTML = `
+        <td class="item-line-num" style="text-align: center; font-weight: 600; color: var(--primary-color);">${lineNum}</td>
+        <td><input type="text" class="item-part-no" value="${data.part_no || ''}" placeholder="—"></td>
+        <td><input type="text" class="item-product-name" value="${data.product_name || ''}" placeholder="—"></td>
+        <td><input type="text" class="item-desc" value="${data.desc || ''}" placeholder="—"></td>
+        <td><input type="number" class="item-qty" value="${data.qty || '1'}" min="1" style="text-align: center;"></td>
+        <td><input type="text" class="item-manufacturer" value="${data.manufacturer || ''}" placeholder="Manufacturer"></td>
+        <td><input type="text" class="item-vendor" value="${data.vendor || ''}" placeholder="Vendor"></td>
+        <td><input type="text" class="item-notes" value="${data.notes || ''}" placeholder="—"></td>
+        <td style="text-align: center;">
+            <button type="button" class="btn-remove-oe-item" title="Remove item" style="background: none; border: none; color: #ef4444; cursor: pointer; font-size: 16px; padding: 4px;">✕</button>
+        </td>
+    `;
+    
+    tr.querySelector('.btn-remove-oe-item').addEventListener('click', () => {
+        removeOeItemRow(tr);
+    });
+    
+    return tr;
+}
+
+function addOeItemRow(data = {}) {
+    const tbody = document.getElementById('oe-items-tbody');
+    if (!tbody) return;
+    const currentRows = tbody.querySelectorAll('.oe-item-row');
+    const lineNum = currentRows.length + 1;
+    const rowEl = renderOeItemRow(lineNum, data);
+    tbody.appendChild(rowEl);
+    reindexOeItems();
+}
+
+function removeOeItemRow(trEl) {
+    const tbody = document.getElementById('oe-items-tbody');
+    if (!tbody) return;
+    const rows = tbody.querySelectorAll('.oe-item-row');
+    if (rows.length <= 1) {
+        showToast("Notice", "An order must have at least one requested item.", null, true);
+        return;
+    }
+    trEl.remove();
+    reindexOeItems();
+}
+
+function reindexOeItems() {
+    const tbody = document.getElementById('oe-items-tbody');
+    if (!tbody) return;
+    const rows = tbody.querySelectorAll('.oe-item-row');
+    rows.forEach((row, idx) => {
+        const lineNum = idx + 1;
+        row.setAttribute('data-line', lineNum);
+        const lineTd = row.querySelector('.item-line-num');
+        if (lineTd) lineTd.textContent = lineNum;
+    });
+}
+
+function resetOeItemsTable() {
+    const tbody = document.getElementById('oe-items-tbody');
+    if (!tbody) return;
+    tbody.innerHTML = '';
+    addOeItemRow();
+}
+
 // Order Entry Helper & Handlers
 function prefillOrderEntryDefaults() {
     const inboundDateInput = document.getElementById('oe-inbound-date');
     const outboundDateInput = document.getElementById('oe-outbound-date');
     const statusSelect = document.getElementById('oe-invoice-status');
-    const lineNumInput = document.getElementById('oe-line-num');
 
     if (inboundDateInput && !inboundDateInput.value) {
         inboundDateInput.value = getFormattedToday();
@@ -2064,8 +2137,9 @@ function prefillOrderEntryDefaults() {
     if (statusSelect) {
         statusSelect.value = '';
     }
-    if (lineNumInput) {
-        lineNumInput.value = '1';
+    const tbody = document.getElementById('oe-items-tbody');
+    if (tbody && tbody.querySelectorAll('.oe-item-row').length === 0) {
+        resetOeItemsTable();
     }
 }
 
@@ -2083,17 +2157,18 @@ function handleOrderEntrySubmit(e) {
         const el = document.getElementById(id);
         return el ? el.value : '';
     };
+
+    const receivedDateVal = getOeVal('oe-outbound-date') || getFormattedToday();
     
-    // Collect order entry fields
-    const orderData = {
-        inbound_date: getOeVal('oe-inbound-date'),
+    // Collect common order entry fields
+    const commonOrderData = {
+        inbound_date: getOeVal('oe-inbound-date') || receivedDateVal,
         rms_po: getOeVal('oe-rms-po'),
-        part_received: getOeVal('oe-part-received'),
         vendor: getOeVal('oe-vendor'),
         promise_date: getOeVal('oe-promise-date'),
         inbound_notes: getOeVal('oe-inbound-notes'),
         vendor_contact: getOeVal('oe-vendor-contact'),
-        received_date: getOeVal('oe-received-date'),
+        received_date: receivedDateVal,
         inbound_carrier: getOeVal('oe-inbound-carrier'),
         inbound_tracking: getOeVal('oe-inbound-tracking'),
         inbound_l: getOeVal('oe-inbound-l'),
@@ -2101,12 +2176,10 @@ function handleOrderEntrySubmit(e) {
         inbound_h: getOeVal('oe-inbound-h'),
         inbound_weight: getOeVal('oe-inbound-weight'),
         inbound_charges: getOeVal('oe-inbound-charges'),
-        outbound_date: getOeVal('oe-outbound-date'),
+        outbound_date: receivedDateVal,
         customer: getOeVal('oe-customer'),
         customer_po: getOeVal('oe-customer-po'),
-        rms_invoice: getOeVal('oe-rms-invoice'),
         ship_to: getOeVal('oe-ship-to'),
-        line_num: getOeVal('oe-line-num'),
         hs_code: getOeVal('oe-hs-code'),
         shipped_date: getOeVal('oe-shipped-date'),
         invoice_status: getOeVal('oe-invoice-status'),
@@ -2121,13 +2194,52 @@ function handleOrderEntrySubmit(e) {
         customer_contact: getOeVal('oe-customer-contact'),
         outbound_notes: getOeVal('oe-outbound-notes'),
     };
+
+    // Collect requested item rows
+    const itemRows = document.querySelectorAll('#oe-items-tbody .oe-item-row');
+    const items = [];
+    
+    itemRows.forEach((row, idx) => {
+        const lineNum = String(idx + 1);
+        const partNo = row.querySelector('.item-part-no')?.value.trim() || '';
+        const productName = row.querySelector('.item-product-name')?.value.trim() || '';
+        const desc = row.querySelector('.item-desc')?.value.trim() || '';
+        const qty = row.querySelector('.item-qty')?.value.trim() || '1';
+        const manufacturer = row.querySelector('.item-manufacturer')?.value.trim() || '';
+        const itemVendor = row.querySelector('.item-vendor')?.value.trim() || '';
+        const notes = row.querySelector('.item-notes')?.value.trim() || '';
+        
+        let parts = [];
+        if (qty) parts.push(`QTY ${qty}`);
+        if (partNo) parts.push(`PN ${partNo}`);
+        const descBits = [
+            productName,
+            desc,
+            manufacturer ? `MFR: ${manufacturer}` : '',
+            itemVendor ? `VENDOR: ${itemVendor}` : '',
+            notes ? `NOTES: ${notes}` : ''
+        ].filter(Boolean);
+        if (descBits.length > 0) parts.push(descBits.join(' '));
+        
+        const partReceivedVal = parts.join(' ').trim();
+        
+        items.push({
+            line_num: lineNum,
+            part_received: partReceivedVal
+        });
+    });
+
+    const payload = {
+        ...commonOrderData,
+        items: items.length > 0 ? items : [{ line_num: '1', part_received: '' }]
+    };
     
     fetch('/api/save-order', {
         method: 'POST',
         headers: {
             'Content-Type': 'application/json'
         },
-        body: JSON.stringify(orderData)
+        body: JSON.stringify(payload)
     })
     .then(res => res.json())
     .then(data => {
@@ -2137,13 +2249,15 @@ function handleOrderEntrySubmit(e) {
         if (data.success) {
             showToast("Order Saved", "New order added to the database successfully!", null, false);
             form.reset();
+            resetOeItemsTable();
+            prefillOrderEntryDefaults();
             
             // Reload the database records
             fetch('/api/records')
                 .then(res => res.json())
                 .then(recordsList => {
                     setRecords(recordsList);
-                    recordsCount.textContent = `${records.length} records loaded`;
+                    if (recordsCount) recordsCount.textContent = `${records.length} records loaded`;
                     renderTable();
                     renderReceivingTable();
                     
@@ -2152,8 +2266,8 @@ function handleOrderEntrySubmit(e) {
                     if (tabDashboard) tabDashboard.click();
                     
                     // Find and select the newly added row
-                    const newRmsPo = orderData.rms_po.trim();
-                    const newCustPo = orderData.customer_po.trim();
+                    const newRmsPo = commonOrderData.rms_po.trim();
+                    const newCustPo = commonOrderData.customer_po.trim();
                     
                     const matchedRecord = records.find(r => 
                         (r.rms_po || '').trim() === newRmsPo && 

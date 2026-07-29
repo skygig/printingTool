@@ -430,48 +430,9 @@
                 </div>
                 
                 <form id="order-entry-form" class="order-form">
-                    <!-- Section 1: Inbound & Vendor Details -->
+                    <!-- Section 1: Customer & Outbound Details -->
                     <div class="form-group span-full">
-                        <h3 class="form-section-title">1. Inbound & Vendor Details</h3>
-                    </div>
-                    <div class="form-grid-4">
-                        <div class="form-group">
-                            <label for="oe-rms-po">RMS P.O. *</label>
-                            <input type="text" id="oe-rms-po" placeholder="e.g. 9679" required>
-                        </div>
-                        <div class="form-group">
-                            <label for="oe-inbound-date">Inbound Date</label>
-                            <input type="text" id="oe-inbound-date" placeholder="e.g. 05/19/2026">
-                        </div>
-                        <div class="form-group">
-                            <label for="oe-vendor">Vendor</label>
-                            <input type="text" id="oe-vendor" placeholder="e.g. GEXPRO">
-                        </div>
-                        <div class="form-group">
-                            <label for="oe-vendor-contact">Vendor Contact</label>
-                            <input type="text" id="oe-vendor-contact" placeholder="e.g. contact@vendor.com">
-                        </div>
-                        <div class="form-group">
-                            <label for="oe-promise-date">Promise Date</label>
-                            <input type="text" id="oe-promise-date" placeholder="e.g. 06/01/2026">
-                        </div>
-                        <div class="form-group">
-                            <label for="oe-received-date">Received Date</label>
-                            <input type="text" id="oe-received-date" placeholder="e.g. 05/20/2026">
-                        </div>
-                        <div class="form-group span-2">
-                            <label for="oe-part-received">Part Received/QTY/PN *</label>
-                            <input type="text" id="oe-part-received" placeholder="e.g. QTY 4 PN 1-503-24-065 TEFLON SEAL" required>
-                        </div>
-                        <div class="form-group span-4">
-                            <label for="oe-inbound-notes">Inbound Notes</label>
-                            <textarea id="oe-inbound-notes" rows="2" placeholder="Any inbound notes..."></textarea>
-                        </div>
-                    </div>
-
-                    <!-- Section 2: Customer & Outbound Details -->
-                    <div class="form-group span-full">
-                        <h3 class="form-section-title">2. Customer & Outbound Details</h3>
+                        <h3 class="form-section-title">1. Customer & Outbound Details</h3>
                     </div>
                     <div class="form-grid-4">
                         <div class="form-group">
@@ -483,24 +444,12 @@
                             <input type="text" id="oe-customer-po" placeholder="e.g. 42300276510" required>
                         </div>
                         <div class="form-group">
-                            <label for="oe-rms-invoice">RMS Invoice #</label>
-                            <input type="text" id="oe-rms-invoice" placeholder="e.g. INV-1002">
-                        </div>
-                        <div class="form-group">
-                            <label for="oe-line-num">Line #</label>
-                            <input type="text" id="oe-line-num" value="1">
-                        </div>
-                        <div class="form-group">
                             <label for="oe-hs-code">HS Code</label>
                             <input type="text" id="oe-hs-code" placeholder="e.g. 3926.90.9985">
                         </div>
                         <div class="form-group">
-                            <label for="oe-outbound-date">Outbound Date</label>
-                            <input type="text" id="oe-outbound-date" placeholder="e.g. 05/19/2026">
-                        </div>
-                        <div class="form-group">
-                            <label for="oe-shipped-date">Shipped Date</label>
-                            <input type="text" id="oe-shipped-date" placeholder="e.g. 05/20/2026">
+                            <label for="oe-outbound-date">Received Date</label>
+                            <input type="text" id="oe-outbound-date" placeholder="e.g. 07/29/2026">
                         </div>
                         <div class="form-group">
                             <label for="oe-invoice-status">Invoice Status</label>
@@ -511,7 +460,7 @@
                                 <option value="Cancelled">Cancelled</option>
                             </select>
                         </div>
-                        <div class="form-group span-2">
+                        <div class="form-group span-3">
                             <label for="oe-customer-contact">Customer Contact</label>
                             <input type="text" id="oe-customer-contact" placeholder="e.g. buyer@customer.com">
                         </div>
@@ -519,14 +468,59 @@
                             <label for="oe-ship-to">Ship To Address</label>
                             <textarea id="oe-ship-to" rows="2" placeholder="Full shipping address..."></textarea>
                         </div>
-                        <div class="form-group span-4">
+                        <div class="form-group span-2">
                             <label for="oe-outbound-notes">Outbound Notes</label>
                             <textarea id="oe-outbound-notes" rows="2" placeholder="Any outbound notes..."></textarea>
                         </div>
                     </div>
 
+                    <!-- Requested Items -->
+                    <div class="form-group span-full" style="margin-top: 16px;">
+                        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
+                            <h3 class="form-section-title" style="margin: 0;">Requested Items</h3>
+                            <button type="button" class="btn btn-secondary" id="btn-add-oe-item" style="width: auto; padding: 6px 16px; font-size: 13px;">
+                                + Add Item
+                            </button>
+                        </div>
+                        <div class="requested-items-container">
+                            <table class="requested-items-table" id="oe-items-table">
+                                <thead>
+                                    <tr>
+                                        <th style="text-align: center; width: 40px;">#</th>
+                                        <th style="text-align: left;">PART NO</th>
+                                        <th style="text-align: left;">PRODUCT NAME</th>
+                                        <th style="text-align: left;">DESCRIPTION</th>
+                                        <th style="text-align: center; width: 70px;">QTY</th>
+                                        <th style="text-align: left;">MANUFACTURER</th>
+                                        <th style="text-align: left;">VENDORS</th>
+                                        <th style="text-align: left;">NOTES</th>
+                                        <th style="text-align: center; width: 40px;"></th>
+                                    </tr>
+                                </thead>
+                                <tbody id="oe-items-tbody">
+                                    <!-- Dynamic item rows inserted by JS -->
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+
+                    <!-- Section 2: Other Details -->
+                    <div class="form-group span-full" style="margin-top: 16px;">
+                        <h3 class="form-section-title">2. Other Details</h3>
+                    </div>
+                    <div class="form-grid-4">
+                        <div class="form-group span-2">
+                            <label for="oe-rms-po">RMS P.O. *</label>
+                            <input type="text" id="oe-rms-po" placeholder="e.g. 9679" required>
+                        </div>
+                        <div class="form-group span-4">
+                            <label for="oe-inbound-notes">Notes</label>
+                            <textarea id="oe-inbound-notes" rows="2" placeholder="Any additional notes..."></textarea>
+                        </div>
+                    </div>
+
                     <!-- Actions -->
-                    <div class="form-actions span-full">
+                    <div class="form-actions span-full" style="margin-top: 24px;">
                         <button type="button" class="btn btn-secondary" id="btn-cancel-order">Cancel</button>
                         <button type="submit" class="btn btn-primary" id="btn-save-order" style="width: auto; min-width: 200px;">
                             <span class="btn-icon">💾</span> Save Order
