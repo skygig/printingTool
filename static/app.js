@@ -1542,7 +1542,11 @@ function handleSendEmail(e) {
         return response.json();
     })
     .then(data => {
-        showToast("Success", "Email sent successfully!", null, false);
+        if (data.warning) {
+            showToast("Notice", data.warning, null, false);
+        } else {
+            showToast("Success", "Email sent successfully!", null, false);
+        }
         btnSendEmail.disabled = false;
         btnSendEmail.innerHTML = originalContent;
     })

@@ -1214,6 +1214,8 @@ def send_email_route():
     if 'record' not in data:
         return jsonify({'error': 'Missing record data'}), 400
     
+    record = data.get('record') or {}
+    
     # Construct email details
     customer_po = record.get('customer_po', '').strip() or "N/A"
     rms_po = record.get('rms_po', '').strip() or "N/A"
@@ -1371,6 +1373,8 @@ def send_email_route():
             except Exception:
                 pass
         err_msg = f"{str(e)}: {error_body}" if error_body else str(e)
+        if "401" in err_msg or "Unauthorized" in err_msg:
+            return jsonify({'error': f"Failed to send email: Mailgun API Key is invalid or unauthorized (HTTP 401). Please update MAILGUN_API_KEY in .env file."}), 500
         return jsonify({'error': f"Failed to send email: {err_msg}"}), 500
 
 
