@@ -25,6 +25,7 @@ let currentPage = 1;
 const rowsPerPage = 10;
 let selectedRecord = null;
 let currentUserRole = 'employee';
+let currentUsername = '';
 
 // ==========================================
 // COMPLETED RECORD EDIT RESTRICTION LOGIC
@@ -89,6 +90,33 @@ function updateShippingLockState() {
     const formEl = document.getElementById('generator-form');
     if (!selectedRecord || !formEl) return;
 
+    if ((currentUsername || '').toLowerCase() === 'accounting') {
+        if (warningEl) warningEl.classList.add('hidden');
+        if (saveBtn) {
+            saveBtn.classList.remove('hidden');
+            saveBtn.style.display = '';
+            saveBtn.disabled = false;
+        }
+        const btnGenerate = document.getElementById('btn-generate');
+        if (btnGenerate) btnGenerate.classList.add('hidden');
+
+        // Disable form controls outside items-container for accounting user
+        const controls = formEl.querySelectorAll('input, select, textarea, button');
+        controls.forEach(ctrl => {
+            if (ctrl.id === 'btn-save-shipping-changes') {
+                ctrl.disabled = false;
+                return;
+            }
+            if (ctrl.closest('#items-container')) return;
+            ctrl.disabled = true;
+        });
+        renderTable();
+        return;
+    }
+
+    const btnGenerate = document.getElementById('btn-generate');
+    if (btnGenerate) btnGenerate.classList.remove('hidden');
+
     let groupRecords = [selectedRecord];
     const po = (selectedRecord.customer_po || '').trim();
     if (po) {
@@ -123,6 +151,28 @@ function updateReceivingLockState() {
     const saveBtn = document.getElementById('btn-save-receiving');
     const formEl = document.getElementById('receiving-form');
     if (!formEl || activeReceivingRecords.length === 0) return;
+
+    if ((currentUsername || '').toLowerCase() === 'accounting') {
+        if (warningEl) warningEl.classList.add('hidden');
+        if (saveBtn) {
+            saveBtn.classList.remove('hidden');
+            saveBtn.style.display = '';
+            saveBtn.disabled = false;
+        }
+
+        // Disable form controls outside receiving-items-container for accounting user
+        const controls = formEl.querySelectorAll('input, select, textarea, button');
+        controls.forEach(ctrl => {
+            if (ctrl.id === 'btn-save-receiving') {
+                ctrl.disabled = false;
+                return;
+            }
+            if (ctrl.closest('#receiving-items-container')) return;
+            ctrl.disabled = true;
+        });
+        renderReceivingTable();
+        return;
+    }
 
     const recTrackingEl = document.getElementById('rec-tracking');
     const trackingInInput = recTrackingEl ? recTrackingEl.value.trim() : '';
@@ -405,7 +455,7 @@ window.addEventListener('DOMContentLoaded', () => {
     // Non-admin click notification listeners on locked forms
     if (generatorForm) {
         generatorForm.addEventListener('click', (e) => {
-            if (currentUserRole !== 'admin' && selectedRecord) {
+            if (currentUserRole !== 'admin' && (currentUsername || '').toLowerCase() !== 'accounting' && selectedRecord) {
                 let groupRecords = [selectedRecord];
                 const po = (selectedRecord.customer_po || '').trim();
                 if (po) {
@@ -422,7 +472,7 @@ window.addEventListener('DOMContentLoaded', () => {
     const recFormElement = document.getElementById('receiving-form');
     if (recFormElement) {
         recFormElement.addEventListener('click', (e) => {
-            if (currentUserRole !== 'admin' && activeReceivingRecords.length > 0) {
+            if (currentUserRole !== 'admin' && (currentUsername || '').toLowerCase() !== 'accounting' && activeReceivingRecords.length > 0) {
                 const trackingInInput = recTrackingInput ? recTrackingInput.value.trim() : '';
                 if (isReceivingGroupCompleted(activeReceivingRecords) || trackingInInput !== '') {
                     showToast("Editing Restricted", "This order is completed (Tracking / Pro # present). Only an Admin can edit details. Please ask an admin to make changes.", null, true);
@@ -636,6 +686,7 @@ function checkAuthStatus() {
         .then(data => {
             if (data.authenticated) {
                 currentUserRole = data.role || 'employee';
+                currentUsername = data.username || '';
                 const loginOverlay = document.getElementById('login-overlay');
                 if (loginOverlay) loginOverlay.classList.add('hidden');
                 
@@ -1013,8 +1064,65 @@ function selectRow(record, trElement) {
         const parsed = parsePartReceived(item.part_received);
         const defaultHs = customerType === 'JORDS' ? '8481.80.3060' : '3926.90.9985';
         
+        const isAccountingUser = (currentUsername || '').toLowerCase() === 'accounting';
         const card = document.createElement('div');
         card.className = 'item-edit-card';
+        card.setAttribute('data-row-id', item.row_id || '');
+
+        if (isAccountingUser) {
+            const isReceived = (item.received_date || '').trim() !== '';
+            const invStatus = (item.invoice_status || '').trim() || 'To Be Invoiced';
+            const invDate = (item.invoice_date || '').trim();
+            const invNum = (item.invoice_number || item.rms_invoice || '').trim();
+
+            card.innerHTML = `
+                <div class="item-card-header">
+                    <h4>Line #${index + 1} — RMS P.O: ${item.rms_po || 'N/A'}</h4>
+                    <input type="hidden" class="item-rms-po" value="${item.rms_po || ''}">
+                    <input type="hidden" class="item-row-id" value="${item.row_id || ''}">
+                </div>
+                <div class="form-grid">
+                    <div class="form-group">
+                        <label>Line Number</label>
+                        <input type="text" class="item-line-num input-readonly" value="${index + 1}" readonly>
+                    </div>
+                    <div class="form-group">
+                        <label>Part Number</label>
+                        <input type="text" class="item-part-num input-readonly" value="${parsed.partNum}" readonly>
+                    </div>
+                    <div class="form-group span-2">
+                        <label>Description</label>
+                        <input type="text" class="item-part-desc input-readonly" value="${parsed.desc}" readonly>
+                    </div>
+                </div>
+                <div class="accounting-inputs-section" style="margin-top: 14px; padding-top: 12px; border-top: 1px dashed var(--card-border);">
+                    <div class="form-grid">
+                        <div class="form-group" style="display: flex; align-items: center; gap: 8px; margin-top: 24px;">
+                            <input type="checkbox" class="item-received-checkbox" id="rec-cb-ship-${index}" ${isReceived ? 'checked' : ''} style="width: 18px; height: 18px; cursor: pointer;">
+                            <label for="rec-cb-ship-${index}" style="font-weight: 600; cursor: pointer; margin: 0;">Received</label>
+                        </div>
+                        <div class="form-group">
+                            <label>Invoice Status</label>
+                            <select class="item-invoice-status">
+                                <option value="To Be Invoiced" ${invStatus === 'To Be Invoiced' ? 'selected' : ''}>To Be Invoiced</option>
+                                <option value="Invoiced" ${invStatus === 'Invoiced' ? 'selected' : ''}>Invoiced</option>
+                            </select>
+                        </div>
+                        <div class="form-group">
+                            <label>Invoice Date</label>
+                            <input type="text" class="item-invoice-date" placeholder="MM/DD/YYYY" value="${invDate}">
+                        </div>
+                        <div class="form-group">
+                            <label>Invoice Number</label>
+                            <input type="text" class="item-invoice-number" placeholder="Invoice #" value="${invNum}">
+                        </div>
+                    </div>
+                </div>
+            `;
+            itemsContainer.appendChild(card);
+            return;
+        }
+
         card.innerHTML = `
             <div class="item-card-header">
                 <h4>Line #${index + 1} — RMS P.O: ${item.rms_po || 'N/A'}</h4>
@@ -1374,6 +1482,78 @@ function handleFormSubmit(e) {
 
 function handleSaveShippingChanges(e) {
     if (!selectedRecord) return;
+
+    const isAccounting = (currentUsername || '').toLowerCase() === 'accounting';
+    if (isAccounting) {
+        const saveBtn = document.getElementById('btn-save-shipping-changes');
+        const originalText = saveBtn ? saveBtn.innerHTML : '';
+        if (saveBtn) {
+            saveBtn.disabled = true;
+            saveBtn.innerHTML = `<span class="btn-icon">⏳</span> Saving...`;
+        }
+
+        let groupRecords = [selectedRecord];
+        const po = (selectedRecord.customer_po || '').trim();
+        if (po) {
+            groupRecords = records.filter(r => (r.customer_po || '').trim() === po);
+        }
+
+        const cards = document.querySelectorAll('#items-container .item-edit-card');
+        const updates = [];
+        cards.forEach((card, index) => {
+            const rec = groupRecords[index];
+            if (!rec) return;
+
+            const cb = card.querySelector('.item-received-checkbox');
+            const isChecked = cb ? cb.checked : false;
+            let recDateVal = rec.received_date || '';
+            if (isChecked) {
+                recDateVal = recDateVal ? recDateVal : getFormattedToday();
+            } else {
+                recDateVal = '';
+            }
+
+            const invStatus = card.querySelector('.item-invoice-status')?.value.trim() || '';
+            const invDate = card.querySelector('.item-invoice-date')?.value.trim() || '';
+            const invNum = card.querySelector('.item-invoice-number')?.value.trim() || '';
+
+            updates.push({
+                row_id: rec.row_id,
+                row_hash: rec.row_hash,
+                received_date: recDateVal,
+                invoice_status: invStatus,
+                invoice_date: invDate,
+                invoice_number: invNum
+            });
+        });
+
+        fetch('/api/update-records', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ updates })
+        })
+        .then(res => res.json())
+        .then(data => {
+            if (saveBtn) {
+                saveBtn.disabled = false;
+                saveBtn.innerHTML = originalText;
+            }
+            if (data.success) {
+                showToast("Invoice Details Saved", `Successfully updated invoice details for ${updates.length} records.`, null, false);
+                loadDatabase();
+            } else {
+                showToast("Save Failed", data.error || "Failed to update invoice details.", null, true);
+            }
+        })
+        .catch(err => {
+            if (saveBtn) {
+                saveBtn.disabled = false;
+                saveBtn.innerHTML = originalText;
+            }
+            showToast("Save Error", "An error occurred while saving invoice details.", null, true);
+        });
+        return;
+    }
 
     if (currentUserRole !== 'admin') {
         let groupRecordsCheck = [selectedRecord];
@@ -2645,7 +2825,8 @@ function handleReceiveAction() {
     document.getElementById('rec-date').value = firstRec.received_date || getFormattedToday();
     document.getElementById('rec-courier').value = firstRec.inbound_carrier || '';
     document.getElementById('rec-tracking').value = firstRec.inbound_tracking || '';
-    document.getElementById('rec-boxes').value = firstRec.no_of_boxes || '1';
+    const recBoxesEl = document.getElementById('rec-boxes');
+    if (recBoxesEl) recBoxesEl.value = firstRec.no_of_boxes || '1';
     document.getElementById('rec-weight').value = firstRec.inbound_weight || '';
     document.getElementById('rec-l').value = firstRec.inbound_l || '';
     document.getElementById('rec-w').value = firstRec.inbound_w || '';
@@ -2696,9 +2877,65 @@ function handleReceiveAction() {
         activeReceivingRecords.forEach((item, index) => {
             const parsed = parsePartReceived(item.part_received);
             const lineNumVal = (item.line_num && typeof item.line_num === 'string' && /^\d+$/.test(item.line_num.trim())) ? item.line_num.trim() : String(index + 1);
+            const isAccountingUser = (currentUsername || '').toLowerCase() === 'accounting';
             const card = document.createElement('div');
             card.className = 'item-edit-card rec-item-card';
             card.setAttribute('data-row-id', item.row_id);
+
+            if (isAccountingUser) {
+                const isReceived = (item.received_date || '').trim() !== '';
+                const invStatus = (item.invoice_status || '').trim() || 'To Be Invoiced';
+                const invDate = (item.invoice_date || '').trim();
+                const invNum = (item.invoice_number || item.rms_invoice || '').trim();
+
+                card.innerHTML = `
+                    <div class="item-card-header">
+                        <h4>Line #${lineNumVal}</h4>
+                        <input type="hidden" class="rec-item-row-id" value="${item.row_id}">
+                        <input type="hidden" class="rec-item-rms-po" value="${item.rms_po || ''}">
+                    </div>
+                    <div class="form-grid">
+                        <div class="form-group">
+                            <label>Line Number</label>
+                            <input type="text" class="rec-item-line-num input-readonly" value="${lineNumVal}" readonly>
+                        </div>
+                        <div class="form-group">
+                            <label>Part Number</label>
+                            <input type="text" class="rec-item-part-num input-readonly" value="${item.part_num || parsed.partNum}" readonly>
+                        </div>
+                        <div class="form-group span-2">
+                            <label>Description</label>
+                            <input type="text" class="rec-item-part-desc input-readonly" value="${item.part_desc || parsed.desc}" readonly>
+                        </div>
+                    </div>
+                    <div class="accounting-inputs-section" style="margin-top: 14px; padding-top: 12px; border-top: 1px dashed var(--card-border);">
+                        <div class="form-grid">
+                            <div class="form-group" style="display: flex; align-items: center; gap: 8px; margin-top: 24px;">
+                                <input type="checkbox" class="item-received-checkbox" id="rec-cb-rec-${index}" ${isReceived ? 'checked' : ''} style="width: 18px; height: 18px; cursor: pointer;">
+                                <label for="rec-cb-rec-${index}" style="font-weight: 600; cursor: pointer; margin: 0;">Received</label>
+                            </div>
+                            <div class="form-group">
+                                <label>Invoice Status</label>
+                                <select class="item-invoice-status">
+                                    <option value="To Be Invoiced" ${invStatus === 'To Be Invoiced' ? 'selected' : ''}>To Be Invoiced</option>
+                                    <option value="Invoiced" ${invStatus === 'Invoiced' ? 'selected' : ''}>Invoiced</option>
+                                </select>
+                            </div>
+                            <div class="form-group">
+                                <label>Invoice Date</label>
+                                <input type="text" class="item-invoice-date" placeholder="MM/DD/YYYY" value="${invDate}">
+                            </div>
+                            <div class="form-group">
+                                <label>Invoice Number</label>
+                                <input type="text" class="item-invoice-number" placeholder="Invoice #" value="${invNum}">
+                            </div>
+                        </div>
+                    </div>
+                `;
+                recItemsContainer.appendChild(card);
+                return;
+            }
+
             card.innerHTML = `
                 <div class="item-card-header">
                     <h4>Line #${lineNumVal}</h4>
@@ -2883,6 +3120,73 @@ function handleReceivingSave(e) {
     e.preventDefault();
     if (activeReceivingRecords.length === 0) return;
 
+    const isAccounting = (currentUsername || '').toLowerCase() === 'accounting';
+    if (isAccounting) {
+        const saveBtn = document.getElementById('btn-save-receiving');
+        const originalText = saveBtn ? saveBtn.innerHTML : '';
+        if (saveBtn) {
+            saveBtn.disabled = true;
+            saveBtn.innerHTML = `<span class="btn-icon">⏳</span> Saving...`;
+        }
+
+        const recCards = document.querySelectorAll('#receiving-items-container .rec-item-card');
+        const updates = [];
+        recCards.forEach((card) => {
+            const rId = card.querySelector('.rec-item-row-id')?.value || card.getAttribute('data-row-id');
+            const rec = activeReceivingRecords.find(r => String(r.row_id) === String(rId));
+            if (!rec) return;
+
+            const cb = card.querySelector('.item-received-checkbox');
+            const isChecked = cb ? cb.checked : false;
+            let recDateVal = rec.received_date || '';
+            if (isChecked) {
+                recDateVal = recDateVal ? recDateVal : getFormattedToday();
+            } else {
+                recDateVal = '';
+            }
+
+            const invStatus = card.querySelector('.item-invoice-status')?.value.trim() || '';
+            const invDate = card.querySelector('.item-invoice-date')?.value.trim() || '';
+            const invNum = card.querySelector('.item-invoice-number')?.value.trim() || '';
+
+            updates.push({
+                row_id: rec.row_id,
+                row_hash: rec.row_hash,
+                received_date: recDateVal,
+                invoice_status: invStatus,
+                invoice_date: invDate,
+                invoice_number: invNum
+            });
+        });
+
+        fetch('/api/update-records', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ updates })
+        })
+        .then(res => res.json())
+        .then(data => {
+            if (saveBtn) {
+                saveBtn.disabled = false;
+                saveBtn.innerHTML = originalText;
+            }
+            if (data.success) {
+                showToast("Invoice Details Saved", `Successfully updated invoice details for ${updates.length} records.`, null, false);
+                loadDatabase();
+            } else {
+                showToast("Save Failed", data.error || "Failed to update invoice details.", null, true);
+            }
+        })
+        .catch(err => {
+            if (saveBtn) {
+                saveBtn.disabled = false;
+                saveBtn.innerHTML = originalText;
+            }
+            showToast("Save Error", "An error occurred while saving invoice details.", null, true);
+        });
+        return;
+    }
+
     if (currentUserRole !== 'admin') {
         const recTrackingEl = document.getElementById('rec-tracking');
         const trackingInInput = recTrackingEl ? recTrackingEl.value.trim() : '';
@@ -2901,7 +3205,8 @@ function handleReceivingSave(e) {
     const dateVal = document.getElementById('rec-date').value.trim();
     const courierVal = document.getElementById('rec-courier').value.trim();
     const trackingVal = document.getElementById('rec-tracking').value.trim();
-    const boxesVal = document.getElementById('rec-boxes').value.trim();
+    const recBoxesEl = document.getElementById('rec-boxes');
+    const boxesVal = recBoxesEl ? recBoxesEl.value.trim() : '';
     const weightVal = document.getElementById('rec-weight').value.trim();
     const lVal = document.getElementById('rec-l').value.trim();
     const wVal = document.getElementById('rec-w').value.trim();

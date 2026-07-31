@@ -159,14 +159,9 @@
                         </div>
                         <div class="form-section-title">Shipping Details</div>
                         <div class="form-grid">
-                            <div class="form-group">
+                            <div class="form-group span-2">
                                 <label for="customer_po">Customer P.O. / S.O. #</label>
                                 <input type="text" id="customer_po" placeholder="e.g. 42300276510">
-                            </div>
-
-                            <div class="form-group">
-                                <label for="line_num">Line Number</label>
-                                <input type="text" id="line_num" placeholder="e.g. 1">
                             </div>
 
                             <div class="form-group">
@@ -330,7 +325,7 @@
                             <span>🔒</span>
                             <span>This order is completed (Tracking / Pro # present). Only <strong>Admin</strong> can edit details. Please ask an admin to make changes.</span>
                         </div>
-                        <div class="form-section-title">Bulk Inbound Shipping Info</div>
+                        <div class="form-section-title">Receiving Info</div>
                         <div class="form-grid">
                             <div class="form-group">
                                 <label for="rec-date">Received Date</label>
@@ -354,11 +349,6 @@
                                 <div id="scans-dropdown-menu" class="hidden" style="position: absolute; top: calc(100% + 4px); right: 0; left: 0; background: var(--card-bg, #ffffff); border: 1px solid var(--card-border, #e2e8f0); border-radius: 12px; box-shadow: var(--shadow-premium, 0 10px 15px -3px rgba(0,0,0,0.1)); z-index: 1000; max-height: 220px; overflow-y: auto; padding: 8px; display: flex; flex-direction: column; gap: 6px;">
                                     <!-- Scans will load here -->
                                 </div>
-                            </div>
-
-                            <div class="form-group">
-                                <label for="rec-boxes">No. of Boxes</label>
-                                <input type="text" id="rec-boxes" placeholder="e.g. 2">
                             </div>
 
                             <div class="form-group">
@@ -434,8 +424,6 @@
                             <select id="oe-invoice-status">
                                 <option value="" selected>To Be Invoiced</option>
                                 <option value="Invoiced">Invoiced</option>
-                                <option value="Delivered">Delivered</option>
-                                <option value="Cancelled">Cancelled</option>
                             </select>
                         </div>
                         <div class="form-group span-3">

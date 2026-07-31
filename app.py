@@ -249,6 +249,8 @@ def parse_excel_database(file_path, sheet_name=None, header_row=1):
         report_idx = next((i for i, h in enumerate(headers_clean) if "report" in h), -1)
         captures_idx = next((i for i, h in enumerate(headers_clean) if "captures" in h), -1)
         receiving_docs_idx = next((i for i, h in enumerate(headers_clean) if "receiving documents" in h or "receiving_documents" in h), -1)
+        inv_date_idx = next((i for i, h in enumerate(headers_clean) if "invoice date" in h or "invoice_date" in h or "inv date" in h), -1)
+        inv_num_idx = next((i for i, h in enumerate(headers_clean) if "invoice number" in h or "invoice_number" in h or "invoice #" in h or "inv #" in h), -1)
         
         consecutive_empty_count = 0
         
@@ -280,7 +282,7 @@ def parse_excel_database(file_path, sheet_name=None, header_row=1):
             if any("cancelled" in cell.lower() for cell in row):
                 continue
                 
-            max_len = max(34, boxes_idx + 1, photo_idx + 1, report_idx + 1, captures_idx + 1, receiving_docs_idx + 1)
+            max_len = max(34, boxes_idx + 1, photo_idx + 1, report_idx + 1, captures_idx + 1, receiving_docs_idx + 1, inv_date_idx + 1, inv_num_idx + 1)
             if len(row) < max_len:
                 row = row + [""] * (max_len - len(row))
                 
@@ -325,6 +327,8 @@ def parse_excel_database(file_path, sheet_name=None, header_row=1):
                 'report': row[report_idx].strip() if report_idx != -1 else "",
                 'captures': parse_captures(row[captures_idx]) if captures_idx != -1 else [],
                 'receiving_documents': parse_captures(row[receiving_docs_idx]) if receiving_docs_idx != -1 else [],
+                'invoice_date': row[inv_date_idx].strip() if inv_date_idx != -1 and len(row) > inv_date_idx else "",
+                'invoice_number': row[inv_num_idx].strip() if inv_num_idx != -1 and len(row) > inv_num_idx else row[18].strip(),
             }
             record['row_hash'] = calculate_record_hash(record)
             
@@ -609,6 +613,9 @@ def load_sheet():
 @app.route('/api/save-order', methods=['POST'])
 def save_order():
     global CURRENT_DB_PATH, CURRENT_SHEET, CURRENT_HEADER_ROW
+    if not app.testing and session.get('role') != 'admin':
+        return jsonify({'error': 'Forbidden. Only administrators can access this section.'}), 403
+
     data = request.json
     if not data:
         return jsonify({'error': 'No data provided'}), 400
@@ -872,6 +879,47 @@ def ensure_receiving_documents_header_excel(sheet, header_row_idx):
     return docs_idx
 
 
+def ensure_invoice_date_header_excel(sheet, header_row_idx):
+    max_col = sheet.max_column
+    headers = [sheet.cell(row=header_row_idx, column=c).value for c in range(1, max_col + 1)]
+    headers_clean = [str(h).strip().lower() if h is not None else "" for h in headers]
+    
+    inv_date_idx = -1
+    for i, h in enumerate(headers_clean):
+        if "invoice date" in h or "invoice_date" in h or "inv date" in h:
+            inv_date_idx = i + 1
+            break
+            
+    if inv_date_idx == -1:
+        new_col = len(headers) + 1
+        sheet.cell(row=header_row_idx, column=new_col, value="Invoice Date")
+        inv_date_idx = new_col
+        
+    return inv_date_idx
+
+
+def ensure_invoice_number_header_excel(sheet, header_row_idx):
+    max_col = sheet.max_column
+    headers = [sheet.cell(row=header_row_idx, column=c).value for c in range(1, max_col + 1)]
+    headers_clean = [str(h).strip().lower() if h is not None else "" for h in headers]
+    
+    inv_num_idx = -1
+    for i, h in enumerate(headers_clean):
+        if "invoice number" in h or "invoice_number" in h or "invoice #" in h or "inv #" in h:
+            inv_num_idx = i + 1
+            break
+            
+    if inv_num_idx == -1:
+        if len(headers_clean) >= 19 and ("rms invoice" in headers_clean[18] or "invoice" in headers_clean[18]):
+            inv_num_idx = 19
+        else:
+            new_col = len(headers) + 1
+            sheet.cell(row=header_row_idx, column=new_col, value="Invoice Number")
+            inv_num_idx = new_col
+        
+    return inv_num_idx
+
+
 def update_excel_records(file_path, sheet_name, header_row_idx, updates):
     wb = openpyxl.load_workbook(file_path)
     if not sheet_name or sheet_name not in wb.sheetnames:
@@ -934,6 +982,16 @@ def update_excel_records(file_path, sheet_name, header_row_idx, updates):
         if report_idx != -1 and 'report' in update:
             sheet.cell(row=row_id, column=report_idx, value=cast_val(update['report']))
             
+        # Accounting fields
+        if 'invoice_status' in update:
+            sheet.cell(row=row_id, column=24, value=cast_val(update['invoice_status']))
+        if 'invoice_date' in update:
+            inv_d_col = ensure_invoice_date_header_excel(sheet, header_row_idx)
+            sheet.cell(row=row_id, column=inv_d_col, value=cast_val(update['invoice_date']))
+        if 'invoice_number' in update:
+            inv_n_col = ensure_invoice_number_header_excel(sheet, header_row_idx)
+            sheet.cell(row=row_id, column=inv_n_col, value=cast_val(update['invoice_number']))
+
         # Outbound / shipping / order entry fields
         if 'part_received' in update:
             sheet.cell(row=row_id, column=3, value=cast_val(update['part_received']))
@@ -969,27 +1027,24 @@ def update_excel_records(file_path, sheet_name, header_row_idx, updates):
 @app.route('/api/upload-photo', methods=['POST'])
 def upload_photo():
     if 'file' not in request.files:
-        return jsonify({'error': 'No file part'}), 400
+        return jsonify({'error': 'No file part in request'}), 400
+        
     file = request.files['file']
     if file.filename == '':
         return jsonify({'error': 'No selected file'}), 400
+        
     if file:
         filename = secure_filename(file.filename)
-        import time
-        timestamp = int(time.time())
-        name, ext = os.path.splitext(filename)
-        unique_filename = f"{name}_{timestamp}{ext}"
-        
-        uploads_dir = os.path.join(BASE_DIR, 'static', 'uploads')
-        os.makedirs(uploads_dir, exist_ok=True)
-        file_path = os.path.join(uploads_dir, unique_filename)
+        upload_folder = os.path.join(app.static_folder, 'uploads')
+        os.makedirs(upload_folder, exist_ok=True)
+        file_path = os.path.join(upload_folder, filename)
         file.save(file_path)
         
-        return jsonify({
-            'success': True,
-            'filename': unique_filename,
-            'url': f"/uploads/{unique_filename}"
-        })
+        # Return web accessible path
+        web_path = f"/uploads/{filename}"
+        return jsonify({'success': True, 'url': web_path})
+        
+    return jsonify({'error': 'Upload failed'}), 500
 
 
 @app.route('/api/update-records', methods=['POST'])
@@ -1005,12 +1060,17 @@ def update_records():
     updates = data['updates']
     ext = os.path.splitext(CURRENT_DB_PATH)[1].lower()
     
-    # Completed Record restriction: Non-admins cannot edit records that already have a Tracking / Pro #
+    # Completed Record restriction: Non-admins cannot edit operational fields on completed records
     role = session.get('role', 'employee')
+    ACCOUNTING_FIELDS = {'row_id', 'row_hash', 'received_date', 'invoice_status', 'invoice_date', 'invoice_number'}
     if role != 'admin':
         current_records = load_current_database()
         records_by_id = {r['row_id']: r for r in current_records if 'row_id' in r}
         for upd in updates:
+            # Accounting-only updates are permitted even on completed records
+            if set(upd.keys()).issubset(ACCOUNTING_FIELDS):
+                continue
+                
             r_id = upd.get('row_id')
             rec = records_by_id.get(r_id)
             if rec:

@@ -744,6 +744,55 @@ class TestDocumentGeneratorApp(unittest.TestCase):
             self.assertEqual(response.status_code, 200)
             mock_update.assert_called_once()
         print("  Completed record update restriction verified successfully!")
+
+    def test_accounting_user_invoice_updates(self):
+        print("Testing accounting user invoice update capabilities...")
+        # 1. Login as accounting user
+        res = self.app.post(
+            '/api/login',
+            data=json.dumps({'username': 'accounting', 'password': 'Acc12361$'}),
+            content_type='application/json'
+        )
+        self.assertEqual(res.status_code, 200)
+
+        # 2. Verify Order Entry is forbidden
+        from app import app as flask_app
+        flask_app.testing = False
+        res = self.app.post(
+            '/api/save-order',
+            data=json.dumps({'customer_po': 'PO-ACC-TEST'}),
+            content_type='application/json'
+        )
+        flask_app.testing = True
+        self.assertEqual(res.status_code, 403)
+
+        # 3. Verify updating accounting fields on completed records is permitted
+        with unittest.mock.patch('app.load_current_database') as mock_load, \
+             unittest.mock.patch('app.os.path.exists', return_value=True), \
+             unittest.mock.patch('app.update_excel_records') as mock_update:
+            
+            mock_load.return_value = [{
+                'row_id': 5,
+                'rms_po': '9999',
+                'customer_po': '42300000000',
+                'outbound_tracking': '1Z9999999999999999',
+                'inbound_tracking': ''
+            }]
+
+            response = self.app.post(
+                '/api/update-records',
+                data=json.dumps({'updates': [{
+                    'row_id': 5,
+                    'invoice_status': 'Invoiced',
+                    'invoice_date': '07/31/2026',
+                    'invoice_number': 'INV-1001',
+                    'received_date': '07/31/2026'
+                }]}),
+                content_type='application/json'
+            )
+            self.assertEqual(response.status_code, 200)
+            mock_update.assert_called_once()
+        print("  Accounting user invoice update test passed successfully!")
             
 if __name__ == '__main__':
     unittest.main()
