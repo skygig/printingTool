@@ -910,6 +910,8 @@ function changePage(direction) {
 
 // Smart Regex Parser for Part Received
 function parsePartReceived(str) {
+    if (!str) return { qty: 1, partNum: "", desc: "" };
+
     let qty = 1;
     let partNum = "";
     let desc = str;
@@ -926,12 +928,25 @@ function parsePartReceived(str) {
     const pnMatch = str.match(pnRegex);
     if (pnMatch) {
         partNum = pnMatch[1].trim();
+        desc = str.replace(/QTY\s*[:\-]?\s*\d+/gi, '');
+        desc = desc.replace(/P[/\-]?N\s*[:\-]?\s*[A-Z0-9_\-\.\/]+/gi, '');
+    } else {
+        // Fallback: Remove QTY prefix and inspect remaining leading tokens
+        let remaining = str.replace(/QTY\s*[:\-]?\s*\d+/gi, '').trim();
+        remaining = remaining.replace(/^[\s,\.\-:]+/, '').trim();
+        
+        const tokens = remaining.split(/\s+/);
+        if (tokens.length > 0) {
+            const firstToken = tokens[0];
+            if (/[\d\-]/.test(firstToken) || tokens.length === 1) {
+                partNum = firstToken;
+                desc = tokens.slice(1).join(' ');
+            } else {
+                desc = remaining;
+            }
+        }
     }
 
-    // 3. Clean description by removing QTY and PN parts
-    desc = str.replace(/QTY\s*[:\-]?\s*\d+/i, '');
-    desc = desc.replace(/P[/\-]?N\s*[:\-]?\s*[A-Z0-9_\-\.\/]+/i, '');
-    
     // Clean up punctuation leftovers
     desc = desc.replace(/^\s*[\s,\.\-:]+\s*/, '');
     desc = desc.replace(/\s*[\s,\.\-:]+\s*$/, '');
@@ -2391,6 +2406,53 @@ function renderReceivingTable() {
         });
     }
     
+    // Sort records by Date descending (newest to oldest), then by RMS PO descending (high to low)
+    receivingFilteredRecords.sort((a, b) => {
+        const parseDateVal = (rec) => {
+            const raw = rec.received_date || rec.inbound_date || '';
+            if (!raw || typeof raw !== 'string') return 0;
+            const str = raw.trim();
+            if (!str || str.toLowerCase().includes('came with')) return 0;
+
+            if (/^\d{4}-\d{2}-\d{2}$/.test(str)) {
+                const ts = Date.parse(str);
+                if (!isNaN(ts)) return ts;
+            }
+
+            const parts = str.split('/');
+            if (parts.length === 3) {
+                let [p1, p2, p3] = parts.map(p => parseInt(p, 10));
+                if (p3 < 100) p3 += 2000;
+                let month = p1 > 12 ? p2 : p1;
+                let day = p1 > 12 ? p1 : p2;
+                let year = p3;
+                const d = new Date(year, month - 1, day);
+                if (!isNaN(d.getTime())) return d.getTime();
+            }
+
+            const ts = Date.parse(str);
+            return isNaN(ts) ? 0 : ts;
+        };
+
+        const dateA = parseDateVal(a);
+        const dateB = parseDateVal(b);
+        if (dateB !== dateA) {
+            return dateB - dateA;
+        }
+
+        const parsePoNum = (val) => {
+            if (!val) return 0;
+            const cleaned = String(val).replace(/[^\d]/g, '');
+            return cleaned ? parseInt(cleaned, 10) : 0;
+        };
+        const poA = parsePoNum(a.rms_po);
+        const poB = parsePoNum(b.rms_po);
+        if (poB !== poA) {
+            return poB - poA;
+        }
+        return a.row_id - b.row_id;
+    });
+
     if (receivingFilteredRecords.length === 0) {
         recTableBody.innerHTML = `<tr><td colspan="6" style="text-align: center; padding: 30px;">No records found matching search.</td></tr>`;
         if (recPageIndicator) recPageIndicator.textContent = 'Page 0 of 0';
@@ -2414,8 +2476,23 @@ function renderReceivingTable() {
         const tr = document.createElement('tr');
         tr.style.cursor = 'pointer';
         
-        // Highlight active row if it's the selected one
-        const isSelected = selectedReceivingRowIds.has(rec.row_id);
+        const po = (rec.rms_po || '').trim();
+        let isChild = false;
+        if (po) {
+            if (i > 0 && (receivingFilteredRecords[i - 1].rms_po || '').trim() === po) {
+                isChild = true;
+            }
+        }
+        
+        if (isChild) {
+            tr.classList.add('child-record');
+        }
+        
+        tr.setAttribute('data-rms-po', po);
+        tr.setAttribute('data-row-id', rec.row_id);
+        
+        // Highlight active row if it's selected directly or part of selected group
+        const isSelected = selectedReceivingRowIds.has(rec.row_id) || (po !== '' && activeReceivingRecords.some(r => (r.rms_po || '').trim() === po));
         if (isSelected) {
             tr.classList.add('receiving-selected');
         }
@@ -2424,9 +2501,10 @@ function renderReceivingTable() {
         const trackingInputVal = isSelected && recTrackingEl ? recTrackingEl.value : '';
         const { statusClass, statusLabel } = getReceivingInvoiceStatus(rec, trackingInputVal);
         const shortDesc = rec.part_received.length > 35 ? rec.part_received.substring(0, 35) + '...' : rec.part_received;
+        const rmsDisplay = isChild ? `↳ ${rec.rms_po || 'N/A'}` : `<strong>${rec.rms_po || 'N/A'}</strong>`;
         
         tr.innerHTML = `
-            <td><strong>${rec.rms_po || 'N/A'}</strong></td>
+            <td>${rmsDisplay}</td>
             <td>${rec.customer || 'N/A'}</td>
             <td>${rec.customer_po || 'N/A'}</td>
             <td title="${rec.part_received}">${shortDesc}</td>
@@ -2435,17 +2513,16 @@ function renderReceivingTable() {
         `;
         
         tr.addEventListener('click', () => {
-            // Remove previous active classes in DOM for UI speed
-            const rows = recTableBody.querySelectorAll('tr');
-            rows.forEach(r => r.classList.remove('receiving-selected'));
-            tr.classList.add('receiving-selected');
+            let groupRecords = [rec];
+            if (po) {
+                groupRecords = records.filter(r => (r.rms_po || '').trim() === po);
+            }
             
-            // Set selection state
             selectedReceivingRowIds.clear();
-            selectedReceivingRowIds.add(rec.row_id);
+            groupRecords.forEach(r => selectedReceivingRowIds.add(r.row_id));
             
-            // Load record details in editor
             handleReceiveAction();
+            renderReceivingTable();
         });
         
         recTableBody.appendChild(tr);
@@ -2559,7 +2636,8 @@ function handleReceiveAction() {
     
     const poTitle = document.getElementById('receiving-po-title');
     if (poTitle) {
-        poTitle.textContent = activeReceivingRecords.length;
+        const uniquePos = [...new Set(activeReceivingRecords.map(r => r.rms_po).filter(Boolean))];
+        poTitle.textContent = uniquePos.length > 0 ? uniquePos.join(', ') : 'N/A';
     }
     
     // Reset/Pre-fill fields from the first selected record
@@ -2572,6 +2650,11 @@ function handleReceiveAction() {
     document.getElementById('rec-l').value = firstRec.inbound_l || '';
     document.getElementById('rec-w').value = firstRec.inbound_w || '';
     document.getElementById('rec-h').value = firstRec.inbound_h || '';
+    
+    const recNotesEl = document.getElementById('rec-notes');
+    if (recNotesEl) {
+        recNotesEl.value = firstRec.inbound_notes || '';
+    }
     
     // Render linked receiving documents
     const docsContainer = document.getElementById('linked-receiving-documents-container');
@@ -2595,24 +2678,111 @@ function handleReceiveAction() {
             docsContainer.classList.add('hidden');
         }
     }
-    
-    // Populate dropdown selection for reports
-    const recordSelect = document.getElementById('rec-record-select');
-    recordSelect.innerHTML = '<option value="">Choose a record...</option>';
-    activeReceivingRecords.forEach(rec => {
-        const opt = document.createElement('option');
-        opt.value = rec.row_id;
-        const partDesc = rec.part_received.length > 40 ? rec.part_received.substring(0, 40) + '...' : rec.part_received;
-        opt.textContent = `RMS PO: ${rec.rms_po || 'N/A'} - ${partDesc}`;
+
+    // Dynamically build and render receiving item cards for all items in the RMS PO group
+    const recItemsContainer = document.getElementById('receiving-items-container');
+    if (recItemsContainer) {
+        recItemsContainer.innerHTML = '';
         
-        if (receivingReports[rec.row_id] === undefined) {
-            receivingReports[rec.row_id] = rec.report || '';
+        let customerType = 'DEFAULT';
+        const custNameUpper = (firstRec.customer || '').toUpperCase();
+        if (custNameUpper.includes('GE')) {
+            customerType = 'GE';
+        } else if (custNameUpper.includes('JORD')) {
+            customerType = 'JORDS';
         }
+        const defaultHs = customerType === 'JORDS' ? '8481.80.3060' : '3926.90.9985';
         
-        recordSelect.appendChild(opt);
-    });
+        activeReceivingRecords.forEach((item, index) => {
+            const parsed = parsePartReceived(item.part_received);
+            const lineNumVal = (item.line_num && typeof item.line_num === 'string' && /^\d+$/.test(item.line_num.trim())) ? item.line_num.trim() : String(index + 1);
+            const card = document.createElement('div');
+            card.className = 'item-edit-card rec-item-card';
+            card.setAttribute('data-row-id', item.row_id);
+            card.innerHTML = `
+                <div class="item-card-header">
+                    <h4>Line #${lineNumVal}</h4>
+                    <input type="hidden" class="rec-item-row-id" value="${item.row_id}">
+                    <input type="hidden" class="rec-item-rms-po" value="${item.rms_po || ''}">
+                </div>
+                <div class="form-grid">
+                    <div class="form-group span-2">
+                        <label>Item Description</label>
+                        <input type="text" class="rec-item-part-received input-readonly" value="${item.part_received || ''}" readonly>
+                    </div>
+                    <div class="form-group">
+                        <label>Line Number</label>
+                        <input type="text" class="rec-item-line-num" value="${lineNumVal}">
+                    </div>
+                    <div class="form-group">
+                        <label>Part Number</label>
+                        <input type="text" class="rec-item-part-num" value="${item.part_num || parsed.partNum}">
+                    </div>
+                    <div class="form-group span-2">
+                        <label>Description</label>
+                        <input type="text" class="rec-item-part-desc" value="${item.part_desc || parsed.desc}">
+                    </div>
+                    <div class="form-group">
+                        <label>Quantity Received</label>
+                        <input type="number" class="rec-item-qty" min="0" value="${item.qty || parsed.qty}">
+                    </div>
+                    <div class="form-group">
+                        <label>Backordered Qty</label>
+                        <input type="number" class="rec-item-backordered" min="0" value="${item.backordered || '0'}">
+                    </div>
+                    <div class="form-group">
+                        <label>HS Code</label>
+                        <input type="text" class="rec-item-hs-code" value="${item.hs_code || defaultHs}">
+                    </div>
+                    <div class="form-group">
+                        <label>Invoice Amount ($)</label>
+                        <input type="text" class="rec-item-amount" value="${item.amount || '120.00'}">
+                    </div>
+                </div>
+
+                <!-- Linked Receiving Documents List for Item -->
+                <div class="rec-item-linked-docs-container ${(item.receiving_documents && item.receiving_documents.length > 0) ? '' : 'hidden'}" style="margin-top: 14px; padding-top: 10px; border-top: 1px dashed var(--card-border);">
+                    <label style="font-weight: 600; font-size: 0.8rem; color: var(--text-secondary); margin-bottom: 6px; display: block;">Linked Documents</label>
+                    <div class="rec-item-linked-docs-list" style="display: flex; flex-direction: column; gap: 6px; background: var(--input-bg); border-radius: 8px; padding: 8px; border: 1px solid var(--input-border); max-height: 120px; overflow-y: auto;">
+                    </div>
+                </div>
+
+                <!-- Item Action Row with Capture Documents button -->
+                <div class="item-acceptance-row" style="margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--card-border); display: flex; align-items: center; justify-content: flex-end; gap: 8px;">
+                    <button type="button" class="btn btn-secondary btn-capture-rec-item-doc" style="padding: 4px 10px; font-size: 12px; width: auto;">
+                        <span class="btn-icon">📷</span> Capture Documents
+                    </button>
+                </div>
+            `;
+
+            // Bind Capture Documents button listener for this specific item
+            const btnCaptureItemDoc = card.querySelector('.btn-capture-rec-item-doc');
+            if (btnCaptureItemDoc) {
+                btnCaptureItemDoc.addEventListener('click', () => {
+                    openReceivingDocumentsModalHandler(item);
+                });
+            }
+
+            // Render linked documents list if available for this item
+            const linkedDocsList = card.querySelector('.rec-item-linked-docs-list');
+            if (linkedDocsList && item.receiving_documents && item.receiving_documents.length > 0) {
+                item.receiving_documents.forEach(doc => {
+                    const docItem = document.createElement('div');
+                    docItem.style.cssText = 'display: flex; align-items: center; justify-content: space-between; padding: 4px 8px; font-size: 12px; font-family: monospace; border-bottom: 1px dashed var(--card-border); background: var(--card-bg); border-radius: 4px;';
+                    const winPath = doc.path.replace('file:///', '');
+                    docItem.innerHTML = `
+                        <a href="${doc.path}" target="_blank" style="color: var(--accent-primary); font-weight: 600; text-decoration: underline;" title="${winPath}">
+                            📄 ${doc.name}
+                        </a>
+                    `;
+                    linkedDocsList.appendChild(docItem);
+                });
+            }
+
+            recItemsContainer.appendChild(card);
+        });
+    }
     
-    document.getElementById('rec-report-input-group').classList.add('hidden');
     updateReceivingLockState();
 }
 
@@ -2736,9 +2906,40 @@ function handleReceivingSave(e) {
     const lVal = document.getElementById('rec-l').value.trim();
     const wVal = document.getElementById('rec-w').value.trim();
     const hVal = document.getElementById('rec-h').value.trim();
-    const photoVal = document.getElementById('rec-photo').value.trim();
+    const photoVal = document.getElementById('rec-photo') ? document.getElementById('rec-photo').value.trim() : '';
+    const recNotesEl = document.getElementById('rec-notes');
+    const notesVal = recNotesEl ? recNotesEl.value.trim() : '';
     
+    const recCards = document.querySelectorAll('.rec-item-card');
+    const recCardMap = {};
+    recCards.forEach(card => {
+        const rId = card.querySelector('.rec-item-row-id')?.value || card.getAttribute('data-row-id');
+        if (rId) {
+            const lineNum = card.querySelector('.rec-item-line-num')?.value.trim() || '';
+            const partNum = card.querySelector('.rec-item-part-num')?.value.trim() || '';
+            const partDesc = card.querySelector('.rec-item-part-desc')?.value.trim() || '';
+            const qty = card.querySelector('.rec-item-qty')?.value.trim() || '1';
+            const backordered = card.querySelector('.rec-item-backordered')?.value.trim() || '0';
+            const hsCode = card.querySelector('.rec-item-hs-code')?.value.trim() || '';
+            const amount = card.querySelector('.rec-item-amount')?.value.trim() || '';
+            
+            let constructedPartReceived = `QTY ${qty} PN ${partNum} ${partDesc}`.trim();
+            
+            recCardMap[rId] = {
+                line_num: lineNum,
+                part_num: partNum,
+                part_desc: partDesc,
+                qty: qty,
+                backordered: backordered,
+                hs_code: hsCode,
+                amount: amount,
+                part_received: constructedPartReceived
+            };
+        }
+    });
+
     const updates = activeReceivingRecords.map(rec => {
+        const itemCardData = recCardMap[rec.row_id] || {};
         return {
             row_id: rec.row_id,
             row_hash: rec.row_hash,
@@ -2750,8 +2951,11 @@ function handleReceivingSave(e) {
             inbound_l: lVal,
             inbound_w: wVal,
             inbound_h: hVal,
+            inbound_notes: notesVal,
             photo: photoVal,
-            report: receivingReports[rec.row_id] || ''
+            ...(itemCardData.line_num ? { line_num: itemCardData.line_num } : {}),
+            ...(itemCardData.part_received ? { part_received: itemCardData.part_received } : {}),
+            ...(itemCardData.hs_code ? { hs_code: itemCardData.hs_code } : {})
         };
     });
     

@@ -421,7 +421,8 @@ class TestDocumentGeneratorApp(unittest.TestCase):
                 'row_id': rec['row_id'],
                 'row_hash': correct_hash,
                 'customer_po': 'NEW-PO',
-                'outbound_tracking': 'TRACKING-12345'
+                'outbound_tracking': 'TRACKING-12345',
+                'inbound_notes': 'TEST RECEIVING NOTES'
             }]
         }
         response = self.app.post(
@@ -438,7 +439,9 @@ class TestDocumentGeneratorApp(unittest.TestCase):
         wb_check = openpyxl.load_workbook(mock_xlsx_path)
         ws_check = wb_check["MainSheet"]
         saved_tracking = ws_check.cell(row=rec['row_id'], column=30).value
+        saved_notes = ws_check.cell(row=rec['row_id'], column=6).value
         self.assertEqual(saved_tracking, 'TRACKING-12345')
+        self.assertEqual(saved_notes, 'TEST RECEIVING NOTES')
         wb_check.close()
         
         print("  Allowed update with matching row hash verified.")

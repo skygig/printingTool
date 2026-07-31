@@ -924,6 +924,9 @@ def update_excel_records(file_path, sheet_name, header_row_idx, updates):
         if 'inbound_weight' in update:
             sheet.cell(row=row_id, column=14, value=cast_val(update['inbound_weight']))
             
+        if 'inbound_notes' in update:
+            sheet.cell(row=row_id, column=6, value=cast_val(update['inbound_notes']))
+            
         if boxes_idx != -1 and 'no_of_boxes' in update:
             sheet.cell(row=row_id, column=boxes_idx, value=cast_val(update['no_of_boxes']))
         if photo_idx != -1 and 'photo' in update:

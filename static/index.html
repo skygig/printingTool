@@ -321,7 +321,7 @@
                 <div class="editor-content hidden" id="receiving-editor-content">
                     <div class="editor-header">
                         <div class="po-badge-title">
-                            <h3>Receiving Order</h3>
+                            <h3 id="receiving-editor-title">Receiving RMS PO: <span id="receiving-po-title">-</span></h3>
                         </div>
                     </div>
 
@@ -375,38 +375,16 @@
                                 </div>
                             </div>
                         </div>
-
-                        <div class="form-section-title">Receiving Documents</div>
-                        <div class="form-grid">
-                            <div class="form-group span-2">
-                                <div style="display: flex; gap: 12px; align-items: center;">
-                                    <button type="button" id="btn-capture-documents-popup" class="btn btn-secondary" style="width: auto; font-size: 13px; font-weight: 600;">
-                                        📷 Capture Documents
-                                    </button>
-                                </div>
-                                <div id="linked-receiving-documents-container" class="hidden" style="margin-top: 10px; border: 1px dashed var(--card-border); border-radius: 12px; padding: 8px; background: var(--input-bg);">
-                                    <!-- Dynamic list of linked receiving documents -->
-                                </div>
-                            </div>
+                        <div class="form-section-title">Item Details</div>
+                        <div id="receiving-items-container">
+                            <!-- Dynamic receiving item edit cards will be generated here -->
                         </div>
 
-                        <div class="form-section-title">Individual Reports</div>
+                        <div class="form-section-title">Receiving Notes</div>
                         <div class="form-grid">
-                            <div class="form-group span-2" style="display: flex; flex-direction: column; gap: 8px;">
-                                <label for="rec-record-select">Select Record for Report:</label>
-                                <div style="display: flex; gap: 10px;">
-                                    <select id="rec-record-select" style="flex-grow: 1; background: var(--input-bg); border: 1px solid var(--input-border); color: var(--text-primary); padding: 10px; border-radius: 12px; outline: none; font-family: inherit;">
-                                        <option value="">Choose a record...</option>
-                                    </select>
-                                    <button type="button" id="btn-open-report" class="btn btn-secondary" style="width: auto; min-width: 100px;">
-                                        📝 Report
-                                    </button>
-                                </div>
-                            </div>
-                            
-                            <div class="form-group span-2 hidden" id="rec-report-input-group">
-                                <label for="rec-report-text">Report Notes for Selected Record</label>
-                                <textarea id="rec-report-text" rows="3" placeholder="Enter report notes..."></textarea>
+                            <div class="form-group span-2">
+                                <label for="rec-notes">Notes</label>
+                                <textarea id="rec-notes" rows="3" placeholder="Enter receiving notes..."></textarea>
                             </div>
                         </div>
 
