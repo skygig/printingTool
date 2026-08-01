@@ -8,6 +8,11 @@ class TestDocumentGeneratorApp(unittest.TestCase):
     def setUp(self):
         app.config['TESTING'] = True
         self.app = app.test_client()
+        import app as app_module
+        app_module.CURRENT_DB_NAME = 'Warehouse_Tracking_sheet_1.xlsx'
+        app_module.CURRENT_DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'Warehouse_Tracking_sheet_1.xlsx')
+        app_module.CURRENT_SHEET = 'Main'
+        app_module.CURRENT_HEADER_ROW = 1
 
 
 
@@ -287,6 +292,11 @@ class TestDocumentGeneratorApp(unittest.TestCase):
             os.remove(mock_file_path_offset)
         if os.path.exists(config_path):
             os.remove(config_path)
+
+        app_module.CURRENT_DB_NAME = 'Warehouse_Tracking_sheet_1.xlsx'
+        app_module.CURRENT_DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'Warehouse_Tracking_sheet_1.xlsx')
+        app_module.CURRENT_SHEET = 'Main'
+        app_module.CURRENT_HEADER_ROW = 1
 
     def test_save_order_endpoint(self):
         print("Testing /api/save-order endpoint...")
@@ -605,9 +615,15 @@ class TestDocumentGeneratorApp(unittest.TestCase):
         print("  /api/shipping-captures GET verified.")
         
         # 2. Test POST /api/link-shipping-images
-        # Mock os.makedirs and open to prevent actual file writes
+        # Mock os.makedirs, openpyxl, and open to prevent actual file writes
         with unittest.mock.patch('os.makedirs') as mock_makedirs, \
+             unittest.mock.patch('openpyxl.load_workbook') as mock_load_wb, \
              unittest.mock.patch('builtins.open', unittest.mock.mock_open()) as mock_file:
+            
+            mock_sheet = unittest.mock.MagicMock()
+            mock_sheet.max_column = 34
+            mock_load_wb.return_value = unittest.mock.MagicMock(active=mock_sheet, sheetnames=['Main'])
+            mock_load_wb.return_value.__getitem__.return_value = mock_sheet
             
             payload = {
                 'image_ids': ['64b0f9f3f9f3f9f3f9f3f9f3'],
@@ -666,7 +682,13 @@ class TestDocumentGeneratorApp(unittest.TestCase):
         
         # 2. Test POST /api/link-receiving-documents
         with unittest.mock.patch('os.makedirs') as mock_makedirs, \
+             unittest.mock.patch('openpyxl.load_workbook') as mock_load_wb, \
              unittest.mock.patch('builtins.open', unittest.mock.mock_open()) as mock_file:
+            
+            mock_sheet = unittest.mock.MagicMock()
+            mock_sheet.max_column = 34
+            mock_load_wb.return_value = unittest.mock.MagicMock(active=mock_sheet, sheetnames=['Main'])
+            mock_load_wb.return_value.__getitem__.return_value = mock_sheet
             
             payload = {
                 'document_ids': ['64b0f9f3f9f3f9f3f9f3f9f4'],
@@ -793,6 +815,45 @@ class TestDocumentGeneratorApp(unittest.TestCase):
             self.assertEqual(response.status_code, 200)
             mock_update.assert_called_once()
         print("  Accounting user invoice update test passed successfully!")
+
+    def test_outbound_notes_and_string_preservation(self):
+        print("Testing outbound_notes update & string format preservation...")
+        from app import update_excel_records, parse_excel_database, load_current_database, CURRENT_DB_PATH, CURRENT_SHEET, CURRENT_HEADER_ROW
+        records = load_current_database()
+        self.assertTrue(len(records) > 0)
+        target_rec = records[0]
+        r_id = target_rec['row_id']
+
+        # Perform update with leading zeros PO, trailing zero HS code, and outbound_notes
+        test_update = {
+            'row_id': r_id,
+            'customer_po': '0012345',
+            'inbound_tracking': '001Z9999',
+            'hs_code': '8481.80',
+            'outbound_notes': 'Test Outbound Note 12345'
+        }
+
+        update_excel_records(CURRENT_DB_PATH, CURRENT_SHEET, CURRENT_HEADER_ROW, [test_update])
+
+        # Reload records and verify exact string values are preserved
+        updated_recs = parse_excel_database(CURRENT_DB_PATH, CURRENT_SHEET, CURRENT_HEADER_ROW)
+        matched = next(r for r in updated_recs if r['row_id'] == r_id)
+        self.assertEqual(matched['customer_po'], '0012345')
+        self.assertEqual(matched['inbound_tracking'], '001Z9999')
+        self.assertEqual(matched['hs_code'], '8481.80')
+        self.assertEqual(matched['outbound_notes'], 'Test Outbound Note 12345')
+        print("  outbound_notes and exact string preservation test passed successfully!")
+
+    def test_excel_file_permission_error_handling(self):
+        print("Testing Excel file PermissionError handling...")
+        from app import update_excel_records, CURRENT_DB_PATH, CURRENT_SHEET, CURRENT_HEADER_ROW
+        
+        with unittest.mock.patch('openpyxl.Workbook.save', side_effect=PermissionError("Permission denied")):
+            with self.assertRaises(Exception) as cm:
+                update_excel_records(CURRENT_DB_PATH, CURRENT_SHEET, CURRENT_HEADER_ROW, [{'row_id': 2, 'inbound_notes': 'test'}])
+            self.assertIn("open in another program", str(cm.exception))
+        print("  Excel PermissionError handling test passed successfully!")
             
 if __name__ == '__main__':
     unittest.main()
+

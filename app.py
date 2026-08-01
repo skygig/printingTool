@@ -48,17 +48,34 @@ def load_db_config():
                     CURRENT_SHEET = config.get('sheet_name')
                     EXCEL_SHEETS = config.get('sheets', [])
                     CURRENT_HEADER_ROW = config.get('header_row', 1)
-                    print(f"Loaded database configuration from config file: {filename} (Sheet: {CURRENT_SHEET}, Header: {CURRENT_HEADER_ROW})")
-                    return
         except Exception as e:
             print(f"Error loading db_config.json: {e}")
             
     # Default fallback if config load fails or config doesn't exist
-    CURRENT_DB_NAME = "Warehouse_Tracking_sheet_1.xlsx"
-    CURRENT_DB_PATH = os.path.join(BASE_DIR, CURRENT_DB_NAME)
-    CURRENT_SHEET = "Main"
-    EXCEL_SHEETS = ["Main"]
-    CURRENT_HEADER_ROW = 1
+    if not CURRENT_DB_NAME or not CURRENT_DB_PATH or not os.path.exists(CURRENT_DB_PATH):
+        CURRENT_DB_NAME = "Warehouse_Tracking_sheet_1.xlsx"
+        CURRENT_DB_PATH = os.path.join(BASE_DIR, CURRENT_DB_NAME)
+        CURRENT_SHEET = "Main"
+        EXCEL_SHEETS = ["Main"]
+        CURRENT_HEADER_ROW = 1
+
+    # Dynamically discover all sheets in the Excel workbook if file exists
+    if CURRENT_DB_PATH and os.path.exists(CURRENT_DB_PATH):
+        ext = os.path.splitext(CURRENT_DB_PATH)[1].lower()
+        if ext in ['.xlsx', '.xls']:
+            try:
+                wb = openpyxl.load_workbook(CURRENT_DB_PATH, read_only=True)
+                actual_sheets = wb.sheetnames
+                wb.close()
+                if actual_sheets:
+                    EXCEL_SHEETS = actual_sheets
+                    if not CURRENT_SHEET or CURRENT_SHEET not in EXCEL_SHEETS:
+                        CURRENT_SHEET = EXCEL_SHEETS[0]
+            except Exception as e:
+                print(f"Error inspecting sheet names from {CURRENT_DB_PATH}: {e}")
+
+    save_db_config()
+    print(f"Loaded database configuration: {CURRENT_DB_NAME} (Sheet: {CURRENT_SHEET}, Header: {CURRENT_HEADER_ROW}, Sheets: {EXCEL_SHEETS})")
 
 
 def save_db_config():
@@ -438,6 +455,20 @@ def get_records():
 
 @app.route('/api/db-status')
 def get_db_status():
+    global EXCEL_SHEETS, CURRENT_SHEET
+    if CURRENT_DB_PATH and os.path.exists(CURRENT_DB_PATH):
+        ext = os.path.splitext(CURRENT_DB_PATH)[1].lower()
+        if ext in ['.xlsx', '.xls']:
+            try:
+                wb = openpyxl.load_workbook(CURRENT_DB_PATH, read_only=True)
+                actual_sheets = wb.sheetnames
+                wb.close()
+                if actual_sheets:
+                    EXCEL_SHEETS = actual_sheets
+                    if not CURRENT_SHEET or CURRENT_SHEET not in EXCEL_SHEETS:
+                        CURRENT_SHEET = EXCEL_SHEETS[0]
+            except Exception:
+                pass
     return jsonify({
         'filename': CURRENT_DB_NAME,
         'sheet_name': CURRENT_SHEET,
@@ -639,11 +670,15 @@ def save_order():
             else:
                 sheet = wb[CURRENT_SHEET]
                 
-            # Helper to clean/cast values for Excel
-            def cast_val(val):
+            # Helper to clean/cast values for Excel while preserving exact strings for identifiers and dates
+            def cast_val(val, is_numeric=False):
+                if val is None:
+                    return None
                 val_str = str(val).strip()
                 if val_str == "":
                     return None
+                if not is_numeric:
+                    return val_str
                 try:
                     if val_str.isdigit():
                         return int(val_str)
@@ -675,6 +710,9 @@ def save_order():
                         
             next_row = last_content_row + 1
             
+            # Numeric column 1-based indices: L, W, H, Weight, Charges
+            numeric_cols = {11, 12, 13, 14, 15, 25, 26, 27, 28, 31, 32}
+
             for item in items:
                 line_num = str(item.get('line_num', '')).strip()
                 part_received = str(item.get('part_received', '')).strip()
@@ -717,10 +755,16 @@ def save_order():
                 ]
                 
                 for col_idx, val in enumerate(row_data, 1):
-                    sheet.cell(row=next_row, column=col_idx, value=cast_val(val))
+                    is_num = col_idx in numeric_cols
+                    sheet.cell(row=next_row, column=col_idx, value=cast_val(val, is_numeric=is_num))
                 next_row += 1
                 
-            wb.save(CURRENT_DB_PATH)
+            try:
+                wb.save(CURRENT_DB_PATH)
+            except PermissionError:
+                wb.close()
+                filename = os.path.basename(CURRENT_DB_PATH) if CURRENT_DB_PATH else 'database'
+                return jsonify({'error': f"The Excel file '{filename}' is currently open in another program (e.g. Microsoft Excel). Please close the file and try again."}), 500
             wb.close()
             
         else:
@@ -929,11 +973,15 @@ def update_excel_records(file_path, sheet_name, header_row_idx, updates):
         
     boxes_idx, photo_idx, report_idx = ensure_receiving_headers_excel(sheet, header_row_idx)
     
-    # Helper to clean/cast values for Excel
-    def cast_val(val):
+    # Helper to clean/cast values for Excel while preserving exact strings for identifiers and dates
+    def cast_val(val, is_numeric=False):
+        if val is None:
+            return None
         val_str = str(val).strip()
         if val_str == "":
             return None
+        if not is_numeric:
+            return val_str
         try:
             if val_str.isdigit():
                 return int(val_str)
@@ -963,20 +1011,20 @@ def update_excel_records(file_path, sheet_name, header_row_idx, updates):
             sheet.cell(row=row_id, column=10, value=cast_val(update['inbound_tracking']))
             
         if 'inbound_l' in update:
-            sheet.cell(row=row_id, column=11, value=cast_val(update['inbound_l']))
+            sheet.cell(row=row_id, column=11, value=cast_val(update['inbound_l'], is_numeric=True))
         if 'inbound_w' in update:
-            sheet.cell(row=row_id, column=12, value=cast_val(update['inbound_w']))
+            sheet.cell(row=row_id, column=12, value=cast_val(update['inbound_w'], is_numeric=True))
         if 'inbound_h' in update:
-            sheet.cell(row=row_id, column=13, value=cast_val(update['inbound_h']))
+            sheet.cell(row=row_id, column=13, value=cast_val(update['inbound_h'], is_numeric=True))
             
         if 'inbound_weight' in update:
-            sheet.cell(row=row_id, column=14, value=cast_val(update['inbound_weight']))
+            sheet.cell(row=row_id, column=14, value=cast_val(update['inbound_weight'], is_numeric=True))
             
         if 'inbound_notes' in update:
             sheet.cell(row=row_id, column=6, value=cast_val(update['inbound_notes']))
             
         if boxes_idx != -1 and 'no_of_boxes' in update:
-            sheet.cell(row=row_id, column=boxes_idx, value=cast_val(update['no_of_boxes']))
+            sheet.cell(row=row_id, column=boxes_idx, value=cast_val(update['no_of_boxes'], is_numeric=True))
         if photo_idx != -1 and 'photo' in update:
             sheet.cell(row=row_id, column=photo_idx, value=cast_val(update['photo']))
         if report_idx != -1 and 'report' in update:
@@ -1006,21 +1054,28 @@ def update_excel_records(file_path, sheet_name, header_row_idx, updates):
         if 'hs_code' in update:
             sheet.cell(row=row_id, column=22, value=cast_val(update['hs_code']))
         if 'outbound_l' in update:
-            sheet.cell(row=row_id, column=25, value=cast_val(update['outbound_l']))
+            sheet.cell(row=row_id, column=25, value=cast_val(update['outbound_l'], is_numeric=True))
         if 'outbound_w' in update:
-            sheet.cell(row=row_id, column=26, value=cast_val(update['outbound_w']))
+            sheet.cell(row=row_id, column=26, value=cast_val(update['outbound_w'], is_numeric=True))
         if 'outbound_h' in update:
-            sheet.cell(row=row_id, column=27, value=cast_val(update['outbound_h']))
+            sheet.cell(row=row_id, column=27, value=cast_val(update['outbound_h'], is_numeric=True))
         if 'outbound_weight' in update:
-            sheet.cell(row=row_id, column=28, value=cast_val(update['outbound_weight']))
+            sheet.cell(row=row_id, column=28, value=cast_val(update['outbound_weight'], is_numeric=True))
         if 'shipped_date' in update:
             sheet.cell(row=row_id, column=23, value=cast_val(update['shipped_date']))
         if 'outbound_carrier' in update:
             sheet.cell(row=row_id, column=29, value=cast_val(update['outbound_carrier']))
         if 'outbound_tracking' in update:
             sheet.cell(row=row_id, column=30, value=cast_val(update['outbound_tracking']))
+        if 'outbound_notes' in update:
+            sheet.cell(row=row_id, column=34, value=cast_val(update['outbound_notes']))
             
-    wb.save(file_path)
+    try:
+        wb.save(file_path)
+    except PermissionError:
+        wb.close()
+        filename = os.path.basename(file_path)
+        raise Exception(f"The Excel file '{filename}' is currently open in another program (e.g. Microsoft Excel). Please close the file and try again.")
     wb.close()
 
 

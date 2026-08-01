@@ -3258,9 +3258,9 @@ function handleReceivingSave(e) {
             inbound_h: hVal,
             inbound_notes: notesVal,
             photo: photoVal,
-            ...(itemCardData.line_num ? { line_num: itemCardData.line_num } : {}),
-            ...(itemCardData.part_received ? { part_received: itemCardData.part_received } : {}),
-            ...(itemCardData.hs_code ? { hs_code: itemCardData.hs_code } : {})
+            ...(itemCardData.line_num !== undefined ? { line_num: itemCardData.line_num } : {}),
+            ...(itemCardData.part_received !== undefined ? { part_received: itemCardData.part_received } : {}),
+            ...(itemCardData.hs_code !== undefined ? { hs_code: itemCardData.hs_code } : {})
         };
     });
     
@@ -3284,13 +3284,23 @@ function handleReceivingSave(e) {
             receivingReports = {};
             uploadedPhotoName = '';
             
-            document.getElementById('receiving-form').reset();
-            document.getElementById('photo-preview-container').classList.add('hidden');
-            document.getElementById('photo-preview').src = '';
-            document.getElementById('rec-report-input-group').classList.add('hidden');
-            
-            document.getElementById('receiving-empty-state').classList.remove('hidden');
-            document.getElementById('receiving-editor-content').classList.add('hidden');
+            const recFormEl = document.getElementById('receiving-form');
+            if (recFormEl) recFormEl.reset();
+
+            const previewContainer = document.getElementById('photo-preview-container');
+            if (previewContainer) previewContainer.classList.add('hidden');
+
+            const previewImg = document.getElementById('photo-preview');
+            if (previewImg) previewImg.src = '';
+
+            const reportInputGroup = document.getElementById('rec-report-input-group');
+            if (reportInputGroup) reportInputGroup.classList.add('hidden');
+
+            const emptyState = document.getElementById('receiving-empty-state');
+            if (emptyState) emptyState.classList.remove('hidden');
+
+            const editorContent = document.getElementById('receiving-editor-content');
+            if (editorContent) editorContent.classList.add('hidden');
             
             loadDatabase();
         } else {
@@ -3300,8 +3310,9 @@ function handleReceivingSave(e) {
     .catch(err => {
         saveBtn.disabled = false;
         saveBtn.innerHTML = originalText;
-        showToast("Server Error", "An error occurred on the server.", null, true);
         console.error("Save receiving error:", err);
+        const errMsg = (err && err.message) ? err.message : "An error occurred while communicating with the server.";
+        showToast("Save Error", errMsg, null, true);
     });
 }
 
