@@ -75,6 +75,119 @@ function getReceivingInvoiceStatus(rec, currentTrackingInput = '') {
     return { statusClass: 'to-be-invoiced', statusLabel: 'To Be Invoiced' };
 }
 
+// ==========================================
+// MULTI-BOX WEIGHT & DIMENSIONS HELPERS
+// ==========================================
+
+function parseCommaValues(str, count) {
+    if (!str) str = '';
+    const parts = str.toString().split(',').map(s => s.trim());
+    const res = [];
+    for (let i = 0; i < count; i++) {
+        res.push(parts[i] !== undefined ? parts[i] : '');
+    }
+    return res;
+}
+
+function renderBoxInputsUI(mode, numBoxes, defaultWeights, defaultLVals, defaultWVals, defaultHVals) {
+    numBoxes = parseInt(numBoxes) || 1;
+    if (numBoxes < 1) numBoxes = 1;
+
+    const singleFields = document.getElementById(mode === 'shipping' ? 'shipping-single-box-fields' : 'receiving-single-box-fields');
+    const multiContainer = document.getElementById(mode === 'shipping' ? 'shipping-multi-box-container' : 'receiving-multi-box-container');
+    const tbody = document.getElementById(mode === 'shipping' ? 'shipping-boxes-tbody' : 'receiving-boxes-tbody');
+
+    const weightInput = document.getElementById(mode === 'shipping' ? 'weight' : 'rec-weight');
+    const lInput = document.getElementById(mode === 'shipping' ? 'outbound_l' : 'rec-l');
+    const wInput = document.getElementById(mode === 'shipping' ? 'outbound_w' : 'rec-w');
+    const hInput = document.getElementById(mode === 'shipping' ? 'outbound_h' : 'rec-h');
+
+    if (numBoxes === 1) {
+        if (singleFields) singleFields.style.display = 'flex';
+        if (multiContainer) multiContainer.classList.add('hidden');
+
+        if (defaultWeights !== undefined && weightInput) weightInput.value = Array.isArray(defaultWeights) ? (defaultWeights[0] || '') : defaultWeights;
+        if (defaultLVals !== undefined && lInput) lInput.value = Array.isArray(defaultLVals) ? (defaultLVals[0] || '') : defaultLVals;
+        if (defaultWVals !== undefined && wInput) wInput.value = Array.isArray(defaultWVals) ? (defaultWVals[0] || '') : defaultWVals;
+        if (defaultHVals !== undefined && hInput) hInput.value = Array.isArray(defaultHVals) ? (defaultHVals[0] || '') : defaultHVals;
+    } else {
+        if (singleFields) singleFields.style.display = 'none';
+        if (multiContainer) multiContainer.classList.remove('hidden');
+
+        const weights = Array.isArray(defaultWeights) ? defaultWeights : parseCommaValues(defaultWeights, numBoxes);
+        const lVals = Array.isArray(defaultLVals) ? defaultLVals : parseCommaValues(defaultLVals, numBoxes);
+        const wVals = Array.isArray(defaultWVals) ? defaultWVals : parseCommaValues(defaultWVals, numBoxes);
+        const hVals = Array.isArray(defaultHVals) ? defaultHVals : parseCommaValues(defaultHVals, numBoxes);
+
+        if (tbody) {
+            tbody.innerHTML = '';
+            for (let i = 0; i < numBoxes; i++) {
+                const tr = document.createElement('tr');
+                tr.style.borderBottom = '1px solid var(--input-border)';
+                tr.innerHTML = `
+                    <td style="padding: 6px 12px; text-align: center; font-weight: 600; color: var(--accent-primary);">#${i + 1}</td>
+                    <td style="padding: 6px 12px;">
+                        <input type="text" class="box-weight-input" style="width: 100%; margin: 0;" placeholder="e.g. 2 LBS" value="${weights[i] || ''}">
+                    </td>
+                    <td style="padding: 6px 8px;">
+                        <input type="text" class="box-l-input" style="width: 100%; margin: 0; text-align: center;" placeholder="L" value="${lVals[i] || ''}">
+                    </td>
+                    <td style="padding: 6px 8px;">
+                        <input type="text" class="box-w-input" style="width: 100%; margin: 0; text-align: center;" placeholder="W" value="${wVals[i] || ''}">
+                    </td>
+                    <td style="padding: 6px 8px;">
+                        <input type="text" class="box-h-input" style="width: 100%; margin: 0; text-align: center;" placeholder="H" value="${hVals[i] || ''}">
+                    </td>
+                `;
+                tbody.appendChild(tr);
+            }
+        }
+    }
+}
+
+function getBoxInputsValues(mode) {
+    const boxesEl = document.getElementById(mode === 'shipping' ? 'boxes' : 'rec-boxes');
+    const numBoxes = parseInt(boxesEl ? boxesEl.value : 1) || 1;
+
+    if (numBoxes <= 1) {
+        const weightVal = (document.getElementById(mode === 'shipping' ? 'weight' : 'rec-weight')?.value || '').trim();
+        const lVal = (document.getElementById(mode === 'shipping' ? 'outbound_l' : 'rec-l')?.value || '').trim();
+        const wVal = (document.getElementById(mode === 'shipping' ? 'outbound_w' : 'rec-w')?.value || '').trim();
+        const hVal = (document.getElementById(mode === 'shipping' ? 'outbound_h' : 'rec-h')?.value || '').trim();
+        return {
+            no_of_boxes: '1',
+            weight: weightVal,
+            l: lVal,
+            w: wVal,
+            h: hVal
+        };
+    } else {
+        const tbody = document.getElementById(mode === 'shipping' ? 'shipping-boxes-tbody' : 'receiving-boxes-tbody');
+        const weights = [];
+        const lVals = [];
+        const wVals = [];
+        const hVals = [];
+
+        if (tbody) {
+            const rows = tbody.querySelectorAll('tr');
+            rows.forEach(row => {
+                weights.push(row.querySelector('.box-weight-input')?.value.trim() || '');
+                lVals.push(row.querySelector('.box-l-input')?.value.trim() || '');
+                wVals.push(row.querySelector('.box-w-input')?.value.trim() || '');
+                hVals.push(row.querySelector('.box-h-input')?.value.trim() || '');
+            });
+        }
+
+        return {
+            no_of_boxes: String(numBoxes),
+            weight: weights.join(', '),
+            l: lVals.join(', '),
+            w: wVals.join(', '),
+            h: hVals.join(', ')
+        };
+    }
+}
+
 function setContainerControlsState(containerElement, disabled, exceptIds = []) {
     if (!containerElement) return;
     const controls = containerElement.querySelectorAll('input, select, textarea, button');
@@ -450,6 +563,33 @@ window.addEventListener('DOMContentLoaded', () => {
     const recTrackingInput = document.getElementById('rec-tracking');
     if (recTrackingInput) {
         recTrackingInput.addEventListener('input', updateReceivingLockState);
+    }
+
+    // Dynamic Box count change listeners
+    const boxesInput = document.getElementById('boxes');
+    if (boxesInput) {
+        boxesInput.addEventListener('input', (e) => {
+            const numBoxes = parseInt(e.target.value) || 1;
+            const currentVals = getBoxInputsValues('shipping');
+            const weights = parseCommaValues(currentVals.weight, numBoxes);
+            const lVals = parseCommaValues(currentVals.l, numBoxes);
+            const wVals = parseCommaValues(currentVals.w, numBoxes);
+            const hVals = parseCommaValues(currentVals.h, numBoxes);
+            renderBoxInputsUI('shipping', numBoxes, weights, lVals, wVals, hVals);
+        });
+    }
+
+    const recBoxesInput = document.getElementById('rec-boxes');
+    if (recBoxesInput) {
+        recBoxesInput.addEventListener('input', (e) => {
+            const numBoxes = parseInt(e.target.value) || 1;
+            const currentVals = getBoxInputsValues('receiving');
+            const weights = parseCommaValues(currentVals.weight, numBoxes);
+            const lVals = parseCommaValues(currentVals.l, numBoxes);
+            const wVals = parseCommaValues(currentVals.w, numBoxes);
+            const hVals = parseCommaValues(currentVals.h, numBoxes);
+            renderBoxInputsUI('receiving', numBoxes, weights, lVals, wVals, hVals);
+        });
     }
 
     // Non-admin click notification listeners on locked forms
@@ -1297,22 +1437,24 @@ function selectRow(record, trElement) {
     // Pre-fill Order Date (outbound_date if exists, else inbound_date)
     inputOrderDate.value = record.outbound_date || record.inbound_date || getFormattedToday();
     
-    // Pre-fill Weight & Dimensions
-    inputWeight.value = record.outbound_weight || record.inbound_weight || '2 LBS';
-    
-    if (record.outbound_l) {
-        inputOutboundL.value = record.outbound_l;
-        inputOutboundW.value = record.outbound_w;
-        inputOutboundH.value = record.outbound_h;
-    } else if (record.inbound_l) {
-        inputOutboundL.value = record.inbound_l;
-        inputOutboundW.value = record.inbound_w;
-        inputOutboundH.value = record.inbound_h;
-    } else {
-        inputOutboundL.value = '13';
-        inputOutboundW.value = '11';
-        inputOutboundH.value = '5';
+    // Pre-fill Boxes, Weight & Dimensions
+    const boxesEl = document.getElementById('boxes');
+    const numBoxes = parseInt(record.no_of_boxes) || 1;
+    if (boxesEl) boxesEl.value = String(numBoxes);
+
+    const weightsVal = record.outbound_weight || record.inbound_weight || '';
+    let lVal = '', wVal = '', hVal = '';
+    if (record.outbound_l || record.outbound_w || record.outbound_h) {
+        lVal = record.outbound_l || '';
+        wVal = record.outbound_w || '';
+        hVal = record.outbound_h || '';
+    } else if (record.inbound_l || record.inbound_w || record.inbound_h) {
+        lVal = record.inbound_l || '';
+        wVal = record.inbound_w || '';
+        hVal = record.inbound_h || '';
     }
+
+    renderBoxInputsUI('shipping', numBoxes, weightsVal, lVal, wVal, hVal);
     
     // Pre-fill Carrier (Dropdown)
     if (inputCarrier) {
@@ -1592,16 +1734,13 @@ function handleSaveShippingChanges(e) {
     // Read metadata inputs
     const customerPoVal = inputCustomerPo.value.trim();
     const orderDateVal = inputOrderDate.value.trim();
-    const weightVal = inputWeight.value.trim();
     const shipToVal = txtShipTo.value.trim();
     const shippedDateVal = inputShippedDate.value.trim();
     const carrierVal = inputCarrier.value.trim();
     const outboundTrackingVal = inputOutboundTracking ? inputOutboundTracking.value.trim() : '';
 
-    // Outbound dimensions
-    const outL = inputOutboundL.value.trim();
-    const outW = inputOutboundW.value.trim();
-    const outH = inputOutboundH.value.trim();
+    // Read box weights & dimensions
+    const boxVals = getBoxInputsValues('shipping');
 
     cards.forEach((card, index) => {
         const rec = groupRecords[index];
@@ -1619,12 +1758,13 @@ function handleSaveShippingChanges(e) {
         updates.push({
             row_id: rec.row_id,
             row_hash: rec.row_hash,
+            no_of_boxes: boxVals.no_of_boxes,
             customer_po: customerPoVal,
             outbound_date: orderDateVal,
-            outbound_weight: weightVal,
-            outbound_l: outL,
-            outbound_w: outW,
-            outbound_h: outH,
+            outbound_weight: boxVals.weight,
+            outbound_l: boxVals.l,
+            outbound_w: boxVals.w,
+            outbound_h: boxVals.h,
             shipped_date: shippedDateVal,
             outbound_carrier: carrierVal,
             outbound_tracking: outboundTrackingVal,
@@ -2826,11 +2966,15 @@ function handleReceiveAction() {
     document.getElementById('rec-courier').value = firstRec.inbound_carrier || '';
     document.getElementById('rec-tracking').value = firstRec.inbound_tracking || '';
     const recBoxesEl = document.getElementById('rec-boxes');
-    if (recBoxesEl) recBoxesEl.value = firstRec.no_of_boxes || '1';
-    document.getElementById('rec-weight').value = firstRec.inbound_weight || '';
-    document.getElementById('rec-l').value = firstRec.inbound_l || '';
-    document.getElementById('rec-w').value = firstRec.inbound_w || '';
-    document.getElementById('rec-h').value = firstRec.inbound_h || '';
+    const recNumBoxes = parseInt(firstRec.no_of_boxes) || 1;
+    if (recBoxesEl) recBoxesEl.value = String(recNumBoxes);
+
+    const recWeightsVal = firstRec.inbound_weight || '';
+    const recLVal = firstRec.inbound_l || '';
+    const recWVal = firstRec.inbound_w || '';
+    const recHVal = firstRec.inbound_h || '';
+
+    renderBoxInputsUI('receiving', recNumBoxes, recWeightsVal, recLVal, recWVal, recHVal);
     
     const recNotesEl = document.getElementById('rec-notes');
     if (recNotesEl) {
@@ -3205,12 +3349,10 @@ function handleReceivingSave(e) {
     const dateVal = document.getElementById('rec-date').value.trim();
     const courierVal = document.getElementById('rec-courier').value.trim();
     const trackingVal = document.getElementById('rec-tracking').value.trim();
-    const recBoxesEl = document.getElementById('rec-boxes');
-    const boxesVal = recBoxesEl ? recBoxesEl.value.trim() : '';
-    const weightVal = document.getElementById('rec-weight').value.trim();
-    const lVal = document.getElementById('rec-l').value.trim();
-    const wVal = document.getElementById('rec-w').value.trim();
-    const hVal = document.getElementById('rec-h').value.trim();
+    
+    // Read box weights & dimensions
+    const boxVals = getBoxInputsValues('receiving');
+
     const photoVal = document.getElementById('rec-photo') ? document.getElementById('rec-photo').value.trim() : '';
     const recNotesEl = document.getElementById('rec-notes');
     const notesVal = recNotesEl ? recNotesEl.value.trim() : '';
@@ -3251,11 +3393,11 @@ function handleReceivingSave(e) {
             received_date: dateVal,
             inbound_carrier: courierVal,
             inbound_tracking: trackingVal,
-            no_of_boxes: boxesVal,
-            inbound_weight: weightVal,
-            inbound_l: lVal,
-            inbound_w: wVal,
-            inbound_h: hVal,
+            no_of_boxes: boxVals.no_of_boxes,
+            inbound_weight: boxVals.weight,
+            inbound_l: boxVals.l,
+            inbound_w: boxVals.w,
+            inbound_h: boxVals.h,
             inbound_notes: notesVal,
             photo: photoVal,
             ...(itemCardData.line_num !== undefined ? { line_num: itemCardData.line_num } : {}),

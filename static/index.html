@@ -174,17 +174,50 @@
                                 <input type="text" id="order_date" placeholder="e.g. 04/14/2026">
                             </div>
 
-                            <div class="form-group">
-                                <label for="weight">Weight (Lbs.)</label>
-                                <input type="text" id="weight" placeholder="e.g. 2LBS">
-                            </div>
+                            <div class="form-group span-2" style="margin: 0; padding: 0;">
+                                <div style="display: flex; gap: 12px; align-items: flex-start; flex-wrap: nowrap;">
+                                    <div class="form-group" style="width: 110px; flex-shrink: 0; margin: 0;">
+                                        <label for="boxes">No. of boxes</label>
+                                        <input type="number" id="boxes" min="1" value="1" placeholder="1" style="text-align: center;">
+                                    </div>
 
-                            <div class="form-group">
-                                <label>LxWxH (Inches)</label>
-                                <div style="display: flex; gap: 8px;">
-                                    <input type="text" id="outbound_l" placeholder="L" style="text-align: center;">
-                                    <input type="text" id="outbound_w" placeholder="W" style="text-align: center;">
-                                    <input type="text" id="outbound_h" placeholder="H" style="text-align: center;">
+                                    <!-- Single Box Weight & LxWxH (No. of boxes == 1) -->
+                                    <div id="shipping-single-box-fields" style="display: flex; gap: 12px; flex-grow: 1; margin: 0;">
+                                        <div class="form-group" style="flex: 1; margin: 0;">
+                                            <label for="weight">Weight (Lbs.)</label>
+                                            <input type="text" id="weight" placeholder="e.g. 2LBS">
+                                        </div>
+
+                                        <div class="form-group" style="flex: 1.2; margin: 0;">
+                                            <label>LxWxH (Inches)</label>
+                                            <div style="display: flex; gap: 6px;">
+                                                <input type="text" id="outbound_l" placeholder="L" style="text-align: center;">
+                                                <input type="text" id="outbound_w" placeholder="W" style="text-align: center;">
+                                                <input type="text" id="outbound_h" placeholder="H" style="text-align: center;">
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+
+                                <!-- Multi-Box Table Container (No. of boxes > 1) -->
+                                <div id="shipping-multi-box-container" class="hidden" style="margin-top: 12px;">
+                                    <label style="font-weight: 600; font-size: 0.85rem; color: var(--text-secondary); margin-bottom: 8px; display: block;">Box Weights & Dimensions</label>
+                                    <div class="boxes-table-wrapper" style="overflow-x: auto; border: 1px solid var(--input-border); border-radius: 10px; background: var(--input-bg);">
+                                        <table class="boxes-table" style="width: 100%; border-collapse: collapse; font-size: 13px;">
+                                            <thead>
+                                                <tr style="background: rgba(255,255,255,0.05); border-bottom: 1px solid var(--input-border);">
+                                                    <th style="padding: 8px 12px; text-align: center; width: 60px;">Box #</th>
+                                                    <th style="padding: 8px 12px; text-align: left;">Weight (Lbs.)</th>
+                                                    <th style="padding: 8px 12px; text-align: center; width: 80px;">L</th>
+                                                    <th style="padding: 8px 12px; text-align: center; width: 80px;">W</th>
+                                                    <th style="padding: 8px 12px; text-align: center; width: 80px;">H</th>
+                                                </tr>
+                                            </thead>
+                                            <tbody id="shipping-boxes-tbody">
+                                                <!-- Dynamic rows -->
+                                            </tbody>
+                                        </table>
+                                    </div>
                                 </div>
                             </div>
 
@@ -351,17 +384,50 @@
                                 </div>
                             </div>
 
-                            <div class="form-group">
-                                <label for="rec-weight">Weight (Lbs.)</label>
-                                <input type="text" id="rec-weight" placeholder="e.g. 2 LBS">
-                            </div>
+                            <div class="form-group span-2" style="margin: 0; padding: 0;">
+                                <div style="display: flex; gap: 12px; align-items: flex-start; flex-wrap: nowrap;">
+                                    <div class="form-group" style="width: 110px; flex-shrink: 0; margin: 0;">
+                                        <label for="rec-boxes">No. of boxes</label>
+                                        <input type="number" id="rec-boxes" min="1" value="1" placeholder="1" style="text-align: center;">
+                                    </div>
 
-                            <div class="form-group">
-                                <label>LxWxH (Inches)</label>
-                                <div style="display: flex; gap: 8px;">
-                                    <input type="text" id="rec-l" placeholder="L" style="text-align: center;">
-                                    <input type="text" id="rec-w" placeholder="W" style="text-align: center;">
-                                    <input type="text" id="rec-h" placeholder="H" style="text-align: center;">
+                                    <!-- Single Box Weight & LxWxH (No. of boxes == 1) -->
+                                    <div id="receiving-single-box-fields" style="display: flex; gap: 12px; flex-grow: 1; margin: 0;">
+                                        <div class="form-group" style="flex: 1; margin: 0;">
+                                            <label for="rec-weight">Weight (Lbs.)</label>
+                                            <input type="text" id="rec-weight" placeholder="e.g. 2 LBS">
+                                        </div>
+
+                                        <div class="form-group" style="flex: 1.2; margin: 0;">
+                                            <label>LxWxH (Inches)</label>
+                                            <div style="display: flex; gap: 6px;">
+                                                <input type="text" id="rec-l" placeholder="L" style="text-align: center;">
+                                                <input type="text" id="rec-w" placeholder="W" style="text-align: center;">
+                                                <input type="text" id="rec-h" placeholder="H" style="text-align: center;">
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+
+                                <!-- Multi-Box Table Container (No. of boxes > 1) -->
+                                <div id="receiving-multi-box-container" class="hidden" style="margin-top: 12px;">
+                                    <label style="font-weight: 600; font-size: 0.85rem; color: var(--text-secondary); margin-bottom: 8px; display: block;">Box Weights & Dimensions</label>
+                                    <div class="boxes-table-wrapper" style="overflow-x: auto; border: 1px solid var(--input-border); border-radius: 10px; background: var(--input-bg);">
+                                        <table class="boxes-table" style="width: 100%; border-collapse: collapse; font-size: 13px;">
+                                            <thead>
+                                                <tr style="background: rgba(255,255,255,0.05); border-bottom: 1px solid var(--input-border);">
+                                                    <th style="padding: 8px 12px; text-align: center; width: 60px;">Box #</th>
+                                                    <th style="padding: 8px 12px; text-align: left;">Weight (Lbs.)</th>
+                                                    <th style="padding: 8px 12px; text-align: center; width: 80px;">L</th>
+                                                    <th style="padding: 8px 12px; text-align: center; width: 80px;">W</th>
+                                                    <th style="padding: 8px 12px; text-align: center; width: 80px;">H</th>
+                                                </tr>
+                                            </thead>
+                                            <tbody id="receiving-boxes-tbody">
+                                                <!-- Rows generated dynamically -->
+                                            </tbody>
+                                        </table>
+                                    </div>
                                 </div>
                             </div>
                         </div>

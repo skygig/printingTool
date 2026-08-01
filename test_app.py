@@ -844,6 +844,42 @@ class TestDocumentGeneratorApp(unittest.TestCase):
         self.assertEqual(matched['outbound_notes'], 'Test Outbound Note 12345')
         print("  outbound_notes and exact string preservation test passed successfully!")
 
+    def test_multi_box_comma_separated_values(self):
+        print("Testing multi-box comma-separated values in Excel update...")
+        from app import update_excel_records, parse_excel_database, load_current_database, CURRENT_DB_PATH, CURRENT_SHEET, CURRENT_HEADER_ROW
+        records = load_current_database()
+        self.assertTrue(len(records) > 0)
+        target_rec = records[0]
+        r_id = target_rec['row_id']
+
+        test_update = {
+            'row_id': r_id,
+            'no_of_boxes': '3',
+            'inbound_weight': '10 LBS, 12 LBS, 15 LBS',
+            'inbound_l': '10, 15, 20',
+            'inbound_w': '8, 9, 10',
+            'inbound_h': '5, 6, 7',
+            'outbound_weight': '10 LBS, 12 LBS, 15 LBS',
+            'outbound_l': '10, 15, 20',
+            'outbound_w': '8, 9, 10',
+            'outbound_h': '5, 6, 7'
+        }
+
+        update_excel_records(CURRENT_DB_PATH, CURRENT_SHEET, CURRENT_HEADER_ROW, [test_update])
+
+        updated_recs = parse_excel_database(CURRENT_DB_PATH, CURRENT_SHEET, CURRENT_HEADER_ROW)
+        matched = next(r for r in updated_recs if r['row_id'] == r_id)
+        self.assertEqual(str(matched['no_of_boxes']), '3')
+        self.assertEqual(matched['inbound_weight'], '10 LBS, 12 LBS, 15 LBS')
+        self.assertEqual(matched['inbound_l'], '10, 15, 20')
+        self.assertEqual(matched['inbound_w'], '8, 9, 10')
+        self.assertEqual(matched['inbound_h'], '5, 6, 7')
+        self.assertEqual(matched['outbound_weight'], '10 LBS, 12 LBS, 15 LBS')
+        self.assertEqual(matched['outbound_l'], '10, 15, 20')
+        self.assertEqual(matched['outbound_w'], '8, 9, 10')
+        self.assertEqual(matched['outbound_h'], '5, 6, 7')
+        print("  multi-box comma-separated values test passed successfully!")
+
     def test_excel_file_permission_error_handling(self):
         print("Testing Excel file PermissionError handling...")
         from app import update_excel_records, CURRENT_DB_PATH, CURRENT_SHEET, CURRENT_HEADER_ROW
