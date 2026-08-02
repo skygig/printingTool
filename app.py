@@ -1258,6 +1258,14 @@ def update_excel_records(file_path, sheet_name, header_row_idx, updates):
             sheet.cell(row=row_id, column=report_idx, value=cast_val(update['report']))
             
         # Accounting fields
+        if 'invoice_date' in update or 'invoice_number' in update:
+            inv_d_val = str(update.get('invoice_date', '')).strip()
+            inv_n_val = str(update.get('invoice_number', '')).strip()
+            if inv_d_val and inv_n_val:
+                update['invoice_status'] = 'Invoiced'
+            elif 'invoice_status' not in update:
+                update['invoice_status'] = 'To Be Invoiced'
+
         if 'invoice_status' in update:
             sheet.cell(row=row_id, column=24, value=cast_val(update['invoice_status']))
         if 'invoice_date' in update:

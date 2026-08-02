@@ -60,8 +60,10 @@ function isReceivingGroupCompleted(recordOrGroup) {
 function getShippingInvoiceStatus(rec, currentTrackingInput = '') {
     if (!rec) return { statusClass: 'to-be-invoiced', statusLabel: 'To Be Invoiced' };
     const rawStatus = (rec.invoice_status || '').trim();
-    if (rawStatus.toLowerCase() === 'invoiced') {
-        return { statusClass: 'invoiced', statusLabel: rawStatus || 'Invoiced' };
+    const invDate = (rec.invoice_date || '').trim();
+    const invNum = (rec.invoice_number || rec.rms_invoice || '').trim();
+    if (rawStatus.toLowerCase() === 'invoiced' || (invDate !== '' && invNum !== '')) {
+        return { statusClass: 'invoiced', statusLabel: 'Invoiced' };
     }
     return { statusClass: 'to-be-invoiced', statusLabel: 'To Be Invoiced' };
 }
@@ -69,8 +71,10 @@ function getShippingInvoiceStatus(rec, currentTrackingInput = '') {
 function getReceivingInvoiceStatus(rec, currentTrackingInput = '') {
     if (!rec) return { statusClass: 'to-be-invoiced', statusLabel: 'To Be Invoiced' };
     const rawStatus = (rec.invoice_status || '').trim();
-    if (rawStatus.toLowerCase() === 'invoiced') {
-        return { statusClass: 'invoiced', statusLabel: rawStatus || 'Invoiced' };
+    const invDate = (rec.invoice_date || '').trim();
+    const invNum = (rec.invoice_number || rec.rms_invoice || '').trim();
+    if (rawStatus.toLowerCase() === 'invoiced' || (invDate !== '' && invNum !== '')) {
+        return { statusClass: 'invoiced', statusLabel: 'Invoiced' };
     }
     return { statusClass: 'to-be-invoiced', statusLabel: 'To Be Invoiced' };
 }
@@ -859,6 +863,19 @@ window.addEventListener('DOMContentLoaded', () => {
     }
 });
 
+function updateNavTabNames() {
+    const tabDashboard = document.getElementById('tab-dashboard');
+    const tabReceiving = document.getElementById('tab-receiving');
+    const isAccounting = (currentUsername || '').toLowerCase() === 'accounting';
+
+    if (tabDashboard) {
+        tabDashboard.innerHTML = isAccounting ? '<span class="tab-icon">💵</span> Account Receivable' : '<span class="tab-icon">🚢</span> Shipping';
+    }
+    if (tabReceiving) {
+        tabReceiving.innerHTML = isAccounting ? '<span class="tab-icon">💳</span> Account Payable' : '<span class="tab-icon">📥</span> Receiving';
+    }
+}
+
 function checkAuthStatus() {
     fetch('/api/auth-status')
         .then(res => res.json())
@@ -866,6 +883,7 @@ function checkAuthStatus() {
             if (data.authenticated) {
                 currentUserRole = data.role || 'employee';
                 currentUsername = data.username || '';
+                updateNavTabNames();
                 const loginOverlay = document.getElementById('login-overlay');
                 if (loginOverlay) loginOverlay.classList.add('hidden');
                 
@@ -898,6 +916,8 @@ function checkAuthStatus() {
                 updateReceivingLockState();
             } else {
                 currentUserRole = 'employee';
+                currentUsername = '';
+                updateNavTabNames();
                 const loginOverlay = document.getElementById('login-overlay');
                 if (loginOverlay) loginOverlay.classList.remove('hidden');
                 
@@ -1276,18 +1296,7 @@ function selectRow(record, trElement) {
                     </div>
                 </div>
                 <div class="accounting-inputs-section" style="margin-top: 14px; padding-top: 12px; border-top: 1px dashed var(--card-border);">
-                    <div class="form-grid">
-                        <div class="form-group" style="display: flex; align-items: center; gap: 8px; margin-top: 24px;">
-                            <input type="checkbox" class="item-received-checkbox" id="rec-cb-ship-${index}" ${isReceived ? 'checked' : ''} style="width: 18px; height: 18px; cursor: pointer;">
-                            <label for="rec-cb-ship-${index}" style="font-weight: 600; cursor: pointer; margin: 0;">Received</label>
-                        </div>
-                        <div class="form-group">
-                            <label>Invoice Status</label>
-                            <select class="item-invoice-status">
-                                <option value="To Be Invoiced" ${invStatus === 'To Be Invoiced' ? 'selected' : ''}>To Be Invoiced</option>
-                                <option value="Invoiced" ${invStatus === 'Invoiced' ? 'selected' : ''}>Invoiced</option>
-                            </select>
-                        </div>
+                    <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 14px;">
                         <div class="form-group">
                             <label>Invoice Date</label>
                             <input type="text" class="item-invoice-date" placeholder="MM/DD/YYYY" value="${invDate}">
@@ -1299,6 +1308,15 @@ function selectRow(record, trElement) {
                     </div>
                 </div>
             `;
+            const numInput = card.querySelector('.item-invoice-number');
+            const dateInput = card.querySelector('.item-invoice-date');
+            if (numInput && dateInput) {
+                numInput.addEventListener('input', () => {
+                    if (numInput.value.trim() !== '' && !dateInput.value.trim()) {
+                        dateInput.value = getFormattedToday();
+                    }
+                });
+            }
             itemsContainer.appendChild(card);
             return;
         }
@@ -1709,23 +1727,14 @@ function handleSaveShippingChanges(e) {
             const rec = groupRecords[index];
             if (!rec) return;
 
-            const cb = card.querySelector('.item-received-checkbox');
-            const isChecked = cb ? cb.checked : false;
-            let recDateVal = rec.received_date || '';
-            if (isChecked) {
-                recDateVal = recDateVal ? recDateVal : getFormattedToday();
-            } else {
-                recDateVal = '';
-            }
-
-            const invStatus = card.querySelector('.item-invoice-status')?.value.trim() || '';
             const invDate = card.querySelector('.item-invoice-date')?.value.trim() || '';
             const invNum = card.querySelector('.item-invoice-number')?.value.trim() || '';
+            const isBothEntered = invDate !== '' && invNum !== '';
+            const invStatus = isBothEntered ? 'Invoiced' : 'To Be Invoiced';
 
             updates.push({
                 row_id: rec.row_id,
                 row_hash: rec.row_hash,
-                received_date: recDateVal,
                 invoice_status: invStatus,
                 invoice_date: invDate,
                 invoice_number: invNum
@@ -3480,18 +3489,7 @@ function handleReceiveAction() {
                         </div>
                     </div>
                     <div class="accounting-inputs-section" style="margin-top: 14px; padding-top: 12px; border-top: 1px dashed var(--card-border);">
-                        <div class="form-grid">
-                            <div class="form-group" style="display: flex; align-items: center; gap: 8px; margin-top: 24px;">
-                                <input type="checkbox" class="item-received-checkbox" id="rec-cb-rec-${index}" ${isReceived ? 'checked' : ''} style="width: 18px; height: 18px; cursor: pointer;">
-                                <label for="rec-cb-rec-${index}" style="font-weight: 600; cursor: pointer; margin: 0;">Received</label>
-                            </div>
-                            <div class="form-group">
-                                <label>Invoice Status</label>
-                                <select class="item-invoice-status">
-                                    <option value="To Be Invoiced" ${invStatus === 'To Be Invoiced' ? 'selected' : ''}>To Be Invoiced</option>
-                                    <option value="Invoiced" ${invStatus === 'Invoiced' ? 'selected' : ''}>Invoiced</option>
-                                </select>
-                            </div>
+                        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 14px;">
                             <div class="form-group">
                                 <label>Invoice Date</label>
                                 <input type="text" class="item-invoice-date" placeholder="MM/DD/YYYY" value="${invDate}">
@@ -3503,6 +3501,15 @@ function handleReceiveAction() {
                         </div>
                     </div>
                 `;
+                const numInput = card.querySelector('.item-invoice-number');
+                const dateInput = card.querySelector('.item-invoice-date');
+                if (numInput && dateInput) {
+                    numInput.addEventListener('input', () => {
+                        if (numInput.value.trim() !== '' && !dateInput.value.trim()) {
+                            dateInput.value = getFormattedToday();
+                        }
+                    });
+                }
                 recItemsContainer.appendChild(card);
                 return;
             }
@@ -3707,23 +3714,14 @@ function handleReceivingSave(e) {
             const rec = activeReceivingRecords.find(r => String(r.row_id) === String(rId));
             if (!rec) return;
 
-            const cb = card.querySelector('.item-received-checkbox');
-            const isChecked = cb ? cb.checked : false;
-            let recDateVal = rec.received_date || '';
-            if (isChecked) {
-                recDateVal = recDateVal ? recDateVal : getFormattedToday();
-            } else {
-                recDateVal = '';
-            }
-
-            const invStatus = card.querySelector('.item-invoice-status')?.value.trim() || '';
             const invDate = card.querySelector('.item-invoice-date')?.value.trim() || '';
             const invNum = card.querySelector('.item-invoice-number')?.value.trim() || '';
+            const isBothEntered = invDate !== '' && invNum !== '';
+            const invStatus = isBothEntered ? 'Invoiced' : 'To Be Invoiced';
 
             updates.push({
                 row_id: rec.row_id,
                 row_hash: rec.row_hash,
-                received_date: recDateVal,
                 invoice_status: invStatus,
                 invoice_date: invDate,
                 invoice_number: invNum
