@@ -10,8 +10,45 @@ from werkzeug.utils import secure_filename
 from docx_generator import generate_docx_labels
 from pdf_generator import generate_printing_slip, generate_commercial_invoice
 
+import pymongo
+from datetime import datetime
+
 app = Flask(__name__, static_folder='static', static_url_path='')
 app.secret_key = os.environ.get('SECRET_KEY', 'rms-warehouse-secret-key-123')
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+# Load MONGODB_URI from environment or .env file
+MONGODB_URI = os.environ.get('MONGODB_URI')
+if not MONGODB_URI:
+    env_path = os.path.join(BASE_DIR, '.env')
+    if os.path.exists(env_path):
+        try:
+            with open(env_path, 'r', encoding='utf-8') as f:
+                for line in f:
+                    if line.startswith('MONGODB_URI='):
+                        MONGODB_URI = line.strip().split('=', 1)[1]
+                        break
+        except Exception as e:
+            print(f"Error reading .env file: {e}")
+
+MONGO_CLIENT = None
+
+def get_mongo_db():
+    global MONGO_CLIENT
+    if not MONGODB_URI:
+        return None
+    if MONGO_CLIENT is None:
+        try:
+            MONGO_CLIENT = pymongo.MongoClient(MONGODB_URI, serverSelectionTimeoutMS=2000)
+        except Exception as e:
+            print(f"MongoDB connection error: {e}")
+            return None
+    try:
+        return MONGO_CLIENT['scanner_db']
+    except Exception as e:
+        print(f"Error retrieving MongoDB scanner_db: {e}")
+        return None
 
 # User database configuration
 USERS = {
@@ -94,6 +131,8 @@ def save_db_config():
 
 # Load configuration on startup
 load_db_config()
+
+CUSTOMERS_DATA_FILE = os.path.join(BASE_DIR, "customers_data.json")
 
 TEMPLATE_DOCX_PATH = os.path.join(BASE_DIR, "GE Label - 42300276510.docx")
 OUTPUTS_DIR = os.path.join(BASE_DIR, "Outputs")
@@ -374,6 +413,105 @@ def load_current_database():
     return []
 
 
+def init_or_load_customers_data(force_resync=False):
+    """
+    Loads customer data from MongoDB collection 'customers' (scanner_db).
+    Falls back to customers_data.json or Excel database parsing if MongoDB is unavailable.
+    Keeps MongoDB and customers_data.json in sync.
+    """
+    db = get_mongo_db()
+    data_map = {}
+
+    # 1. Try loading from MongoDB if available
+    if db is not None and not force_resync:
+        try:
+            collection = db['customers']
+            docs = list(collection.find({}))
+            if docs:
+                for doc in docs:
+                    cust_name = doc.get('customer') or doc.get('_id')
+                    if cust_name:
+                        data_map[cust_name] = {
+                            'addresses': doc.get('addresses', []),
+                            'contacts': doc.get('contacts', [])
+                        }
+                # Update local JSON file cache
+                try:
+                    with open(CUSTOMERS_DATA_FILE, 'w', encoding='utf-8') as f:
+                        json.dump(data_map, f, indent=4)
+                except Exception as ex_json:
+                    print(f"Error updating local customers_data.json cache: {ex_json}")
+                return data_map
+        except Exception as e:
+            print(f"Error fetching customers from MongoDB: {e}")
+
+    # 2. Try loading from local customers_data.json if file exists and not force_resync
+    if not force_resync and os.path.exists(CUSTOMERS_DATA_FILE):
+        try:
+            with open(CUSTOMERS_DATA_FILE, 'r', encoding='utf-8') as f:
+                data = json.load(f)
+                if isinstance(data, dict) and data:
+                    data_map = data
+        except Exception as e:
+            print(f"Error reading customers_data.json: {e}")
+
+    # 3. If data_map is still empty (or force_resync is True), extract from Excel database
+    if not data_map or force_resync:
+        if CURRENT_DB_PATH and os.path.exists(CURRENT_DB_PATH):
+            try:
+                records = parse_excel_database(CURRENT_DB_PATH, sheet_name=CURRENT_SHEET, header_row=CURRENT_HEADER_ROW)
+                for r in records:
+                    cust = (r.get('customer') or '').strip()
+                    addr = (r.get('ship_to') or '').strip()
+                    contact = (r.get('customer_contact') or '').strip()
+
+                    if not cust:
+                        continue
+
+                    if cust not in data_map:
+                        data_map[cust] = {
+                            'addresses': [],
+                            'contacts': []
+                        }
+
+                    if addr and addr not in data_map[cust]['addresses']:
+                        data_map[cust]['addresses'].append(addr)
+                    if contact and contact not in data_map[cust]['contacts']:
+                        data_map[cust]['contacts'].append(contact)
+            except Exception as e:
+                print(f"Error extracting customers from DB: {e}")
+
+    # Save to local customers_data.json file
+    try:
+        with open(CUSTOMERS_DATA_FILE, 'w', encoding='utf-8') as f:
+            json.dump(data_map, f, indent=4)
+        print(f"Saved customers data to {CUSTOMERS_DATA_FILE}")
+    except Exception as e:
+        print(f"Error writing customers_data.json: {e}")
+
+    # Sync to MongoDB collection 'customers' if connected
+    if db is not None and data_map:
+        try:
+            collection = db['customers']
+            for cust_name, details in data_map.items():
+                doc = {
+                    '_id': cust_name,
+                    'customer': cust_name,
+                    'addresses': details.get('addresses', []),
+                    'contacts': details.get('contacts', []),
+                    'updatedAt': datetime.utcnow()
+                }
+                collection.replace_one({'_id': cust_name}, doc, upsert=True)
+            print(f"Synced {len(data_map)} customers to MongoDB scanner_db.customers collection.")
+        except Exception as e:
+            print(f"Error syncing customers to MongoDB: {e}")
+
+    return data_map
+
+# Initialize/Load customers data on startup
+init_or_load_customers_data()
+
+
 @app.route('/api/login', methods=['POST'])
 def login():
     data = request.json or {}
@@ -641,6 +779,65 @@ def load_sheet():
     })
 
 
+@app.route('/api/customers-data', methods=['GET'])
+def get_customers_data():
+    customers = init_or_load_customers_data()
+    return jsonify({'success': True, 'customers': customers})
+
+
+@app.route('/api/add-customer-data', methods=['POST'])
+def add_customer_data():
+    data = request.json or {}
+    cust = (data.get('customer') or '').strip()
+    addr = (data.get('customer_address') or data.get('address') or data.get('ship_to') or '').strip()
+    contact = (data.get('customer_contact') or data.get('contact') or '').strip()
+
+    if not cust:
+        return jsonify({'error': 'Customer name is required'}), 400
+
+    customers = init_or_load_customers_data()
+
+    if cust not in customers:
+        customers[cust] = {
+            'addresses': [],
+            'contacts': []
+        }
+
+    if addr and addr not in customers[cust]['addresses']:
+        customers[cust]['addresses'].append(addr)
+
+    if contact and contact not in customers[cust]['contacts']:
+        customers[cust]['contacts'].append(contact)
+
+    try:
+        with open(CUSTOMERS_DATA_FILE, 'w', encoding='utf-8') as f:
+            json.dump(customers, f, indent=4)
+    except Exception as e:
+        return jsonify({'error': f'Failed to update customers_data.json: {str(e)}'}), 500
+
+    # Sync updated customer document to MongoDB collection 'customers'
+    db = get_mongo_db()
+    if db is not None:
+        try:
+            collection = db['customers']
+            doc = {
+                '_id': cust,
+                'customer': cust,
+                'addresses': customers[cust]['addresses'],
+                'contacts': customers[cust]['contacts'],
+                'updatedAt': datetime.utcnow()
+            }
+            collection.replace_one({'_id': cust}, doc, upsert=True)
+        except Exception as ex_mongo:
+            print(f"Error updating MongoDB customer collection: {ex_mongo}")
+
+    return jsonify({
+        'success': True,
+        'message': f'Customer details for "{cust}" updated successfully.',
+        'customers': customers
+    })
+
+
 @app.route('/api/save-order', methods=['POST'])
 def save_order():
     global CURRENT_DB_PATH, CURRENT_SHEET, CURRENT_HEADER_ROW
@@ -739,7 +936,7 @@ def save_order():
                     data.get('rms_invoice', '').strip(),
                     data.get('ship_to', '').strip(),
                     line_num,
-                    data.get('hs_code', '').strip(),
+                    str(item.get('hs_code') or data.get('hs_code') or '').strip(),
                     data.get('shipped_date', '').strip(),
                     data.get('invoice_status', '').strip(),
                     data.get('outbound_l', '').strip(),
@@ -770,6 +967,36 @@ def save_order():
         else:
             return jsonify({'error': 'Unsupported file format for saving.'}), 400
             
+        # Sync saved customer, address, and contact to customers_data.json
+        save_cust = (data.get('customer') or '').strip()
+        save_addr = (data.get('ship_to') or '').strip()
+        save_contact = (data.get('customer_contact') or '').strip()
+        if save_cust:
+            try:
+                cust_map = init_or_load_customers_data()
+                if save_cust not in cust_map:
+                    cust_map[save_cust] = {'addresses': [], 'contacts': []}
+                if save_addr and save_addr not in cust_map[save_cust]['addresses']:
+                    cust_map[save_cust]['addresses'].append(save_addr)
+                if save_contact and save_contact not in cust_map[save_cust]['contacts']:
+                    cust_map[save_cust]['contacts'].append(save_contact)
+                with open(CUSTOMERS_DATA_FILE, 'w', encoding='utf-8') as f:
+                    json.dump(cust_map, f, indent=4)
+
+                db = get_mongo_db()
+                if db is not None:
+                    collection = db['customers']
+                    doc = {
+                        '_id': save_cust,
+                        'customer': save_cust,
+                        'addresses': cust_map[save_cust]['addresses'],
+                        'contacts': cust_map[save_cust]['contacts'],
+                        'updatedAt': datetime.utcnow()
+                    }
+                    collection.replace_one({'_id': save_cust}, doc, upsert=True)
+            except Exception as ex_json:
+                print(f"Error syncing new order customer data: {ex_json}")
+
         return jsonify({'success': True, 'message': 'Order saved successfully!'})
         
     except Exception as e:
@@ -1355,7 +1582,7 @@ def send_email_route():
     body = (
         f"Dear {customer_name},\n\n"
         f"This is a shipment notification for your order. Please find the shipping and order metadata below:\n\n"
-        f"Customer P.O. / S.O. #: {customer_po}\n"
+        f"Customer P.O.: {customer_po}\n"
         f"Shipping Date: {shipped_date}\n"
         f"Order Date: {order_date}\n"
         f"Weight (Lbs.): {weight}\n"
@@ -1385,7 +1612,7 @@ def send_email_route():
       
       <table style="width: 100%; border-collapse: collapse; margin-top: 15px; margin-bottom: 25px;">
         <tr style="background-color: #ffffff;">
-          <td style="padding: 12px 16px; text-align: left; border-bottom: 1px solid #eef2f6; font-weight: 600; color: #4b5563; width: 45%; font-size: 14px;">Customer P.O. / S.O. #</td>
+          <td style="padding: 12px 16px; text-align: left; border-bottom: 1px solid #eef2f6; font-weight: 600; color: #4b5563; width: 45%; font-size: 14px;">Customer P.O.</td>
           <td style="padding: 12px 16px; text-align: left; border-bottom: 1px solid #eef2f6; color: #1f2937; font-size: 14px;">{customer_po}</td>
         </tr>
         <tr style="background-color: #f9fafb;">

@@ -692,6 +692,43 @@ window.addEventListener('DOMContentLoaded', () => {
         });
     }
 
+    const oeCustomerSelect = document.getElementById('oe-customer');
+    if (oeCustomerSelect) {
+        oeCustomerSelect.addEventListener('change', () => {
+            if (oeCustomerSelect.value === '__ADD_NEW__') {
+                openAddCustomerModal('customer');
+            } else {
+                updateCustomerDetailsDropdowns();
+            }
+        });
+    }
+
+    const oeShipToSelect = document.getElementById('oe-ship-to');
+    if (oeShipToSelect) {
+        oeShipToSelect.addEventListener('change', () => {
+            if (oeShipToSelect.value === '__ADD_NEW__') {
+                openAddCustomerModal('address');
+            }
+        });
+    }
+
+    const oeContactSelect = document.getElementById('oe-customer-contact');
+    if (oeContactSelect) {
+        oeContactSelect.addEventListener('change', () => {
+            if (oeContactSelect.value === '__ADD_NEW__') {
+                openAddCustomerModal('contact');
+            }
+        });
+    }
+
+    const btnCloseAddCustomerModal = document.getElementById('btn-close-add-customer-modal');
+    const btnCancelAddCustomer = document.getElementById('btn-cancel-add-customer');
+    const btnSaveAddCustomer = document.getElementById('btn-save-add-customer');
+
+    if (btnCloseAddCustomerModal) btnCloseAddCustomerModal.addEventListener('click', closeAddCustomerModal);
+    if (btnCancelAddCustomer) btnCancelAddCustomer.addEventListener('click', closeAddCustomerModal);
+    if (btnSaveAddCustomer) btnSaveAddCustomer.addEventListener('click', handleSaveAddCustomer);
+
     const btnAddOeItem = document.getElementById('btn-add-oe-item');
     if (btnAddOeItem) {
         btnAddOeItem.addEventListener('click', () => addOeItemRow());
@@ -706,6 +743,8 @@ window.addEventListener('DOMContentLoaded', () => {
         btnCancelOrder.addEventListener('click', () => {
             orderEntryForm.reset();
             resetOeItemsTable();
+            if (oeCustomerSelect) oeCustomerSelect.value = '';
+            updateCustomerDetailsDropdowns();
             tabDashboard.click();
         });
     }
@@ -885,6 +924,7 @@ function loadDatabase() {
             dbFilename.textContent = status.filename;
             const recDbFilename = document.getElementById('receiving-db-filename');
             if (recDbFilename) recDbFilename.textContent = status.filename;
+            loadCustomersData();
             
             // Render sheets if it's an Excel database
             if (status.sheets && status.sheets.length > 0) {
@@ -1389,37 +1429,59 @@ function selectRow(record, trElement) {
         // Accepted checkbox validation logic: ensure an image is captured and all input fields in item details have values
         const acceptedCb = card.querySelector('.item-accepted-checkbox');
         if (acceptedCb) {
+            const cardInputs = card.querySelectorAll('input:not([type="hidden"]):not([type="checkbox"])');
+            const captureBtn = card.querySelector('.btn-capture-item-image');
+
             acceptedCb.addEventListener('change', (e) => {
                 if (acceptedCb.checked) {
+                    // Reset previous error outlines
+                    cardInputs.forEach(input => input.classList.remove('input-error'));
+                    if (captureBtn) captureBtn.classList.remove('input-error');
+
                     // Check if an image is captured/linked for this item
                     const linkedList = card.querySelector('.item-linked-images-list');
                     const hasCapturedImage = (item.captures && item.captures.length > 0) || (linkedList && linkedList.children.length > 0);
+                    
+                    let imageMissing = false;
                     if (!hasCapturedImage) {
-                        acceptedCb.checked = false;
-                        showToast("Image Required", "Please capture an image for this item before checking Accepted.", null, true);
-                        return;
+                        imageMissing = true;
+                        if (captureBtn) captureBtn.classList.add('input-error');
                     }
 
-                    const cardInputs = card.querySelectorAll('input:not([type="hidden"]):not([type="checkbox"])');
                     let blankFound = false;
                     cardInputs.forEach(input => {
                         if (!input.value || input.value.trim() === '') {
                             blankFound = true;
+                            input.classList.add('input-error');
                         }
                     });
-                    if (blankFound) {
+
+                    if (imageMissing || blankFound) {
                         acceptedCb.checked = false;
-                        showToast("Incomplete Item Details", "Please fill in all input fields in item details before accepting.", null, true);
+                        if (imageMissing && blankFound) {
+                            showToast("Incomplete Item Details", "Please capture an image and fill in all missing input fields before accepting.", null, true);
+                        } else if (imageMissing) {
+                            showToast("Image Required", "Please capture an image for this item before checking Accepted.", null, true);
+                        } else {
+                            showToast("Incomplete Item Details", "Please fill in all input fields in item details before accepting.", null, true);
+                        }
                     }
+                } else {
+                    // Unchecking removes error outlines for this card
+                    cardInputs.forEach(input => input.classList.remove('input-error'));
+                    if (captureBtn) captureBtn.classList.remove('input-error');
                 }
             });
 
-            // If an item detail input field becomes blank, reset Accepted status if checked
-            const cardInputs = card.querySelectorAll('input:not([type="hidden"]):not([type="checkbox"])');
+            // Handle input typing: clear error outline when user types, or reset Accepted status if blanked
             cardInputs.forEach(input => {
                 input.addEventListener('input', () => {
+                    if (input.value && input.value.trim() !== '') {
+                        input.classList.remove('input-error');
+                    }
                     if (acceptedCb.checked && (!input.value || input.value.trim() === '')) {
                         acceptedCb.checked = false;
+                        input.classList.add('input-error');
                         showToast("Accepted Reset", "Item detail field is blank. Accepted status has been unchecked.", null, true);
                     }
                 });
@@ -1525,6 +1587,7 @@ function handleFormSubmit(e) {
     checkboxes.forEach(cb => {
         if (!cb.checked) {
             allAccepted = false;
+            cb.dispatchEvent(new Event('change'));
         }
     });
     
@@ -2395,6 +2458,10 @@ function handleHeaderRowChange(e) {
 
 // Dynamic Requested Items Row Management
 function renderOeItemRow(lineNum, data = {}) {
+    const custVal = (document.getElementById('oe-customer')?.value || '').trim().toUpperCase();
+    const isJords = custVal.includes('JORD');
+    const hsValue = data.hs_code || '';
+
     const tr = document.createElement('tr');
     tr.className = 'oe-item-row';
     tr.setAttribute('data-line', lineNum);
@@ -2405,6 +2472,7 @@ function renderOeItemRow(lineNum, data = {}) {
         <td><input type="text" class="item-product-name" value="${data.product_name || ''}" placeholder="—"></td>
         <td><input type="text" class="item-desc" value="${data.desc || ''}" placeholder="—"></td>
         <td><input type="number" class="item-qty" value="${data.qty || '1'}" min="1" style="text-align: center;"></td>
+        <td class="oe-hs-code-col ${isJords ? '' : 'hidden'}"><input type="text" class="item-hs-code" value="${hsValue}" placeholder="HS Code"></td>
         <td><input type="text" class="item-manufacturer" value="${data.manufacturer || ''}" placeholder="Manufacturer"></td>
         <td><input type="text" class="item-vendor" value="${data.vendor || ''}" placeholder="Vendor"></td>
         <td><input type="text" class="item-notes" value="${data.notes || ''}" placeholder="—"></td>
@@ -2461,11 +2529,361 @@ function resetOeItemsTable() {
     addOeItemRow();
 }
 
+let globalCustomersData = {};
+let previousSelectedCustomer = '';
+let previousSelectedShipTo = '';
+let previousSelectedContact = '';
+
+function loadCustomersData(selectCustName = null, selectAddr = null, selectContact = null) {
+    fetch('/api/customers-data')
+        .then(res => res.json())
+        .then(data => {
+            if (data.success) {
+                globalCustomersData = data.customers || {};
+                populateCustomerDropdown(selectCustName, selectAddr, selectContact);
+            }
+        })
+        .catch(err => {
+            console.error("Error loading customers data:", err);
+        });
+}
+
+function populateCustomerDropdown(selectCustName = null, selectAddr = null, selectContact = null) {
+    const oeCustomer = document.getElementById('oe-customer');
+    if (!oeCustomer) return;
+
+    const currentVal = selectCustName || oeCustomer.value;
+    oeCustomer.innerHTML = '';
+
+    const defaultOpt = document.createElement('option');
+    defaultOpt.value = '';
+    defaultOpt.textContent = 'Select Customer...';
+    oeCustomer.appendChild(defaultOpt);
+
+    const custNames = Object.keys(globalCustomersData).sort((a, b) => a.localeCompare(b));
+    custNames.forEach(name => {
+        const opt = document.createElement('option');
+        opt.value = name;
+        opt.textContent = name;
+        oeCustomer.appendChild(opt);
+    });
+
+    const addNewOpt = document.createElement('option');
+    addNewOpt.value = '__ADD_NEW__';
+    addNewOpt.textContent = '+ Add New';
+    addNewOpt.style.fontWeight = 'bold';
+    addNewOpt.style.color = 'var(--primary-color, #6366f1)';
+    oeCustomer.appendChild(addNewOpt);
+
+    if (currentVal && custNames.includes(currentVal)) {
+        oeCustomer.value = currentVal;
+    } else {
+        oeCustomer.value = '';
+    }
+
+    updateCustomerDetailsDropdowns(selectAddr, selectContact);
+}
+
+function updateCustomerDetailsDropdowns(selectAddr = null, selectContact = null) {
+    const oeCustomer = document.getElementById('oe-customer');
+    const oeShipTo = document.getElementById('oe-ship-to');
+    const oeContact = document.getElementById('oe-customer-contact');
+
+    if (!oeCustomer) return;
+    const custName = oeCustomer.value;
+
+    if (custName === '__ADD_NEW__') {
+        openAddCustomerModal();
+        return;
+    }
+
+    const custData = globalCustomersData[custName] || { addresses: [], contacts: [] };
+
+    // Populate Ship To Address dropdown
+    if (oeShipTo) {
+        const currentAddrVal = selectAddr || oeShipTo.value;
+        oeShipTo.innerHTML = '';
+
+        const defAddrOpt = document.createElement('option');
+        defAddrOpt.value = '';
+        defAddrOpt.textContent = 'Select Ship To Address...';
+        oeShipTo.appendChild(defAddrOpt);
+
+        (custData.addresses || []).forEach(addr => {
+            const opt = document.createElement('option');
+            opt.value = addr;
+            opt.textContent = addr.length > 80 ? addr.substring(0, 80) + '...' : addr;
+            opt.title = addr;
+            oeShipTo.appendChild(opt);
+        });
+
+        const addNewAddrOpt = document.createElement('option');
+        addNewAddrOpt.value = '__ADD_NEW__';
+        addNewAddrOpt.textContent = '+ Add New';
+        addNewAddrOpt.style.fontWeight = 'bold';
+        addNewAddrOpt.style.color = 'var(--primary-color, #6366f1)';
+        oeShipTo.appendChild(addNewAddrOpt);
+
+        if (currentAddrVal && (custData.addresses || []).includes(currentAddrVal)) {
+            oeShipTo.value = currentAddrVal;
+        } else if (custData.addresses && custData.addresses.length > 0) {
+            oeShipTo.value = custData.addresses[0];
+        } else {
+            oeShipTo.value = '';
+        }
+    }
+
+    // Populate Customer Contact dropdown
+    if (oeContact) {
+        const currentContactVal = selectContact || oeContact.value;
+        oeContact.innerHTML = '';
+
+        const defContactOpt = document.createElement('option');
+        defContactOpt.value = '';
+        defContactOpt.textContent = 'Select Customer Contact...';
+        oeContact.appendChild(defContactOpt);
+
+        (custData.contacts || []).forEach(ct => {
+            const opt = document.createElement('option');
+            opt.value = ct;
+            opt.textContent = ct;
+            oeContact.appendChild(opt);
+        });
+
+        const addNewContactOpt = document.createElement('option');
+        addNewContactOpt.value = '__ADD_NEW__';
+        addNewContactOpt.textContent = '+ Add New';
+        addNewContactOpt.style.fontWeight = 'bold';
+        addNewContactOpt.style.color = 'var(--primary-color, #6366f1)';
+        oeContact.appendChild(addNewContactOpt);
+
+        if (currentContactVal && (custData.contacts || []).includes(currentContactVal)) {
+            oeContact.value = currentContactVal;
+        } else if (custData.contacts && custData.contacts.length > 0) {
+            oeContact.value = custData.contacts[0];
+        } else {
+            oeContact.value = '';
+        }
+    }
+
+    toggleOeHsCodeVisibility();
+}
+
+let currentModalSourceField = 'customer';
+
+function openAddCustomerModal(sourceField = 'customer') {
+    currentModalSourceField = sourceField;
+    const modal = document.getElementById('add-customer-modal');
+    if (!modal) return;
+
+    const oeCustomer = document.getElementById('oe-customer');
+    const oeShipTo = document.getElementById('oe-ship-to');
+    const oeContact = document.getElementById('oe-customer-contact');
+
+    if (oeCustomer && oeCustomer.value !== '__ADD_NEW__') {
+        previousSelectedCustomer = oeCustomer.value;
+    }
+    if (oeShipTo && oeShipTo.value !== '__ADD_NEW__') {
+        previousSelectedShipTo = oeShipTo.value;
+    }
+    if (oeContact && oeContact.value !== '__ADD_NEW__') {
+        previousSelectedContact = oeContact.value;
+    }
+
+    const titleEl = document.getElementById('add-customer-modal-title');
+    const selectNameEl = document.getElementById('new-customer-name-select');
+    const textNameEl = document.getElementById('new-customer-name-text');
+    const addrGroup = document.getElementById('modal-address-group');
+    const contactGroup = document.getElementById('modal-contact-group');
+    const inputAddr = document.getElementById('new-customer-address');
+    const inputContact = document.getElementById('new-customer-contact');
+
+    if (inputAddr) inputAddr.value = '';
+    if (inputContact) inputContact.value = '';
+    if (textNameEl) textNameEl.value = '';
+
+    // Populate Customer Name select options
+    if (selectNameEl) {
+        selectNameEl.innerHTML = '';
+
+        const optTypeNew = document.createElement('option');
+        optTypeNew.value = '__TYPE_NEW__';
+        optTypeNew.textContent = '+ Enter Brand New Customer Name...';
+        selectNameEl.appendChild(optTypeNew);
+
+        const custNames = Object.keys(globalCustomersData).sort((a, b) => a.localeCompare(b));
+        custNames.forEach(name => {
+            const opt = document.createElement('option');
+            opt.value = name;
+            opt.textContent = name;
+            selectNameEl.appendChild(opt);
+        });
+
+        selectNameEl.onchange = () => {
+            if (selectNameEl.value === '__TYPE_NEW__') {
+                if (textNameEl) {
+                    textNameEl.classList.remove('hidden');
+                    textNameEl.focus();
+                }
+            } else {
+                if (textNameEl) textNameEl.classList.add('hidden');
+            }
+        };
+    }
+
+    const isCustomerSelected = Boolean(previousSelectedCustomer && previousSelectedCustomer.trim() !== '');
+
+    if (sourceField === 'contact' && isCustomerSelected) {
+        if (titleEl) titleEl.textContent = '➕ Add Customer Contact';
+        if (selectNameEl) {
+            selectNameEl.value = previousSelectedCustomer;
+            if (textNameEl) textNameEl.classList.add('hidden');
+        }
+        if (addrGroup) addrGroup.classList.add('hidden');
+        if (contactGroup) contactGroup.classList.remove('hidden');
+    } else if (sourceField === 'address' && isCustomerSelected) {
+        if (titleEl) titleEl.textContent = '➕ Add Ship To Address';
+        if (selectNameEl) {
+            selectNameEl.value = previousSelectedCustomer;
+            if (textNameEl) textNameEl.classList.add('hidden');
+        }
+        if (addrGroup) addrGroup.classList.remove('hidden');
+        if (contactGroup) contactGroup.classList.add('hidden');
+    } else {
+        // sourceField === 'customer' or no customer selected yet
+        if (titleEl) titleEl.textContent = '➕ Add New Customer Details';
+        if (selectNameEl) {
+            if (isCustomerSelected) {
+                selectNameEl.value = previousSelectedCustomer;
+                if (textNameEl) textNameEl.classList.add('hidden');
+            } else {
+                selectNameEl.value = '__TYPE_NEW__';
+                if (textNameEl) textNameEl.classList.remove('hidden');
+            }
+        }
+        if (addrGroup) addrGroup.classList.remove('hidden');
+        if (contactGroup) contactGroup.classList.remove('hidden');
+    }
+
+    modal.classList.remove('hidden');
+}
+
+function closeAddCustomerModal() {
+    const modal = document.getElementById('add-customer-modal');
+    if (modal) modal.classList.add('hidden');
+
+    const oeCustomer = document.getElementById('oe-customer');
+    const oeShipTo = document.getElementById('oe-ship-to');
+    const oeContact = document.getElementById('oe-customer-contact');
+
+    if (oeCustomer && oeCustomer.value === '__ADD_NEW__') {
+        oeCustomer.value = previousSelectedCustomer || '';
+        updateCustomerDetailsDropdowns();
+    }
+    if (oeShipTo && oeShipTo.value === '__ADD_NEW__') {
+        oeShipTo.value = previousSelectedShipTo || '';
+    }
+    if (oeContact && oeContact.value === '__ADD_NEW__') {
+        oeContact.value = previousSelectedContact || '';
+    }
+}
+
+function handleSaveAddCustomer() {
+    const selectNameEl = document.getElementById('new-customer-name-select');
+    const textNameEl = document.getElementById('new-customer-name-text');
+    const inputAddr = document.getElementById('new-customer-address');
+    const inputContact = document.getElementById('new-customer-contact');
+
+    const addrGroup = document.getElementById('modal-address-group');
+    const contactGroup = document.getElementById('modal-contact-group');
+
+    let nameVal = '';
+    if (selectNameEl && selectNameEl.value !== '__TYPE_NEW__') {
+        nameVal = selectNameEl.value.trim();
+    } else if (textNameEl) {
+        nameVal = textNameEl.value.trim();
+    }
+
+    let addrVal = '';
+    if (addrGroup && !addrGroup.classList.contains('hidden') && inputAddr) {
+        addrVal = inputAddr.value.trim();
+    }
+
+    let contactVal = '';
+    if (contactGroup && !contactGroup.classList.contains('hidden') && inputContact) {
+        contactVal = inputContact.value.trim();
+    }
+
+    if (!nameVal) {
+        showToast("Validation Error", "Customer Name is required.", null, true);
+        return;
+    }
+
+    fetch('/api/add-customer-data', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+            customer: nameVal,
+            address: addrVal,
+            contact: contactVal
+        })
+    })
+    .then(res => res.json())
+    .then(data => {
+        if (data.success) {
+            showToast("Customer Details Saved", data.message, null, false);
+            const modal = document.getElementById('add-customer-modal');
+            if (modal) modal.classList.add('hidden');
+            globalCustomersData = data.customers || {};
+            populateCustomerDropdown(
+                nameVal,
+                addrVal || previousSelectedShipTo,
+                contactVal || previousSelectedContact
+            );
+        } else {
+            showToast("Error", data.error || "Failed to save customer data", null, true);
+        }
+    })
+    .catch(err => {
+        console.error("Save Customer Error:", err);
+        showToast("Server Error", "An error occurred while saving customer details.", null, true);
+    });
+}
+
+function toggleOeHsCodeVisibility() {
+    const custInput = document.getElementById('oe-customer');
+    const custVal = (custInput ? custInput.value : '').trim().toUpperCase();
+    const isJords = custVal.includes('JORD');
+
+    // Toggle Table Header & Rows HS Code column
+    const table = document.getElementById('oe-items-table');
+    if (table) {
+        const hsHeader = table.querySelector('thead .oe-hs-code-col');
+        if (hsHeader) {
+            if (isJords) {
+                hsHeader.classList.remove('hidden');
+            } else {
+                hsHeader.classList.add('hidden');
+            }
+        }
+        const rows = table.querySelectorAll('tbody .oe-item-row');
+        rows.forEach(row => {
+            const hsTd = row.querySelector('.oe-hs-code-col');
+            if (hsTd) {
+                if (isJords) {
+                    hsTd.classList.remove('hidden');
+                } else {
+                    hsTd.classList.add('hidden');
+                }
+            }
+        });
+    }
+}
+
 // Order Entry Helper & Handlers
 function prefillOrderEntryDefaults() {
     const inboundDateInput = document.getElementById('oe-inbound-date');
     const outboundDateInput = document.getElementById('oe-outbound-date');
-    const statusSelect = document.getElementById('oe-invoice-status');
 
     if (inboundDateInput && !inboundDateInput.value) {
         inboundDateInput.value = getFormattedToday();
@@ -2473,13 +2891,12 @@ function prefillOrderEntryDefaults() {
     if (outboundDateInput && !outboundDateInput.value) {
         outboundDateInput.value = getFormattedToday();
     }
-    if (statusSelect) {
-        statusSelect.value = '';
-    }
     const tbody = document.getElementById('oe-items-tbody');
     if (tbody && tbody.querySelectorAll('.oe-item-row').length === 0) {
         resetOeItemsTable();
     }
+    loadCustomersData();
+    toggleOeHsCodeVisibility();
 }
 
 function handleOrderEntrySubmit(e) {
@@ -2497,6 +2914,9 @@ function handleOrderEntrySubmit(e) {
         return el ? el.value : '';
     };
 
+    const custVal = (getOeVal('oe-customer') || '').trim().toUpperCase();
+    const isJords = custVal.includes('JORD');
+
     const receivedDateVal = getOeVal('oe-outbound-date') || getFormattedToday();
     
     // Collect common order entry fields
@@ -2504,7 +2924,7 @@ function handleOrderEntrySubmit(e) {
         inbound_date: getOeVal('oe-inbound-date') || receivedDateVal,
         rms_po: getOeVal('oe-rms-po'),
         vendor: getOeVal('oe-vendor'),
-        promise_date: getOeVal('oe-promise-date'),
+        promise_date: getOeVal('oe-need-by-date') || getOeVal('oe-promise-date'),
         inbound_notes: getOeVal('oe-inbound-notes'),
         vendor_contact: getOeVal('oe-vendor-contact'),
         received_date: receivedDateVal,
@@ -2519,9 +2939,9 @@ function handleOrderEntrySubmit(e) {
         customer: getOeVal('oe-customer'),
         customer_po: getOeVal('oe-customer-po'),
         ship_to: getOeVal('oe-ship-to'),
-        hs_code: getOeVal('oe-hs-code'),
+        hs_code: '',
         shipped_date: getOeVal('oe-shipped-date'),
-        invoice_status: getOeVal('oe-invoice-status'),
+        invoice_status: '',
         outbound_l: getOeVal('oe-outbound-l'),
         outbound_w: getOeVal('oe-outbound-w'),
         outbound_h: getOeVal('oe-outbound-h'),
@@ -2545,6 +2965,7 @@ function handleOrderEntrySubmit(e) {
         const productName = row.querySelector('.item-product-name')?.value.trim() || '';
         const desc = row.querySelector('.item-desc')?.value.trim() || '';
         const qty = row.querySelector('.item-qty')?.value.trim() || '1';
+        const itemHsCode = isJords ? (row.querySelector('.item-hs-code')?.value.trim() || '') : '';
         const manufacturer = row.querySelector('.item-manufacturer')?.value.trim() || '';
         const itemVendor = row.querySelector('.item-vendor')?.value.trim() || '';
         const notes = row.querySelector('.item-notes')?.value.trim() || '';
@@ -2565,7 +2986,8 @@ function handleOrderEntrySubmit(e) {
         
         items.push({
             line_num: lineNum,
-            part_received: partReceivedVal
+            part_received: partReceivedVal,
+            hs_code: itemHsCode
         });
 
         rawItemsForEmail.push({
@@ -2574,11 +2996,16 @@ function handleOrderEntrySubmit(e) {
             product_name: productName,
             desc: desc,
             qty: qty,
+            hs_code: itemHsCode,
             manufacturer: manufacturer,
             vendor: itemVendor,
             notes: notes
         });
     });
+
+    if (isJords && items.length > 0) {
+        commonOrderData.hs_code = items[0].hs_code || '';
+    }
 
     const payload = {
         ...commonOrderData,

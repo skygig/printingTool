@@ -1224,6 +1224,27 @@ input[type="checkbox"].item-accepted-checkbox {
     cursor: pointer;
 }
 
+/* Red outline for missing input area / invalid input fields on validation */
+.input-error,
+button.input-error {
+    border: 1.5px solid #ef4444 !important;
+    box-shadow: 0 0 8px rgba(239, 68, 68, 0.4) !important;
+    outline: 1px solid #ef4444 !important;
+    animation: pulse-red-border 1.5s infinite alternate;
+}
+
+@keyframes pulse-red-border {
+    0% {
+        box-shadow: 0 0 4px rgba(239, 68, 68, 0.4);
+        border-color: #ef4444;
+    }
+    100% {
+        box-shadow: 0 0 10px rgba(239, 68, 68, 0.8);
+        border-color: #f87171;
+    }
+}
+
+
 /* Custom styles for Receiving view */
 .receiving-checkbox-cell {
     text-align: center;
