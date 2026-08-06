@@ -1,6 +1,6 @@
 @echo off
 cd /d "%~dp0"
-echo Stopping RMS Warehouse Document Generator on port 5001...
+echo Stopping RMS ODM (Operational Data Management) on port 5001...
 set "found="
 
 for /f "tokens=5" %%a in ('netstat -ano ^| findstr :5001 ^| findstr LISTENING') do (

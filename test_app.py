@@ -808,13 +808,17 @@ class TestDocumentGeneratorApp(unittest.TestCase):
                     'invoice_status': 'Invoiced',
                     'invoice_date': '07/31/2026',
                     'invoice_number': 'INV-1001',
-                    'received_date': '07/31/2026'
+                    'received_date': '07/31/2026',
+                    'payment_type': 'Full',
+                    'payment_reference': 'CHK-12345',
+                    'payment_date': '08/06/2026',
+                    'payment_mode': 'Wire'
                 }]}),
                 content_type='application/json'
             )
             self.assertEqual(response.status_code, 200)
             mock_update.assert_called_once()
-        print("  Accounting user invoice update test passed successfully!")
+        print("  Accounting user invoice & payment update test passed successfully!")
 
     def test_outbound_notes_and_string_preservation(self):
         print("Testing outbound_notes update & string format preservation...")
@@ -889,7 +893,51 @@ class TestDocumentGeneratorApp(unittest.TestCase):
                 update_excel_records(CURRENT_DB_PATH, CURRENT_SHEET, CURRENT_HEADER_ROW, [{'row_id': 2, 'inbound_notes': 'test'}])
             self.assertIn("open in another program", str(cm.exception))
         print("  Excel PermissionError handling test passed successfully!")
+
+    def test_boss_mode_quick_login(self):
+        print("Testing BOSS mode and quick-login endpoint...")
+        app.config['TESTING'] = False
+        
+        # Test 1: MODE is NOT BOSS -> /api/quick-login returns 403 Forbidden
+        with unittest.mock.patch.dict(os.environ, {'MODE': 'EMPLOYEE'}):
+            res = self.app.post('/api/quick-login', data=json.dumps({'username': 'raj'}), content_type='application/json')
+            self.assertEqual(res.status_code, 403)
             
+            res = self.app.get('/api/auth-status')
+            data = json.loads(res.data)
+            self.assertFalse(data.get('boss_mode'))
+
+        # Test 2: MODE is BOSS -> /api/quick-login works for all 4 users
+        with unittest.mock.patch.dict(os.environ, {'MODE': 'BOSS'}):
+            res = self.app.get('/api/auth-status')
+            data = json.loads(res.data)
+            self.assertTrue(data.get('boss_mode'))
+            
+            for username, expected_role in [('raj', 'admin'), ('sales', 'admin'), ('accounting', 'employee'), ('warehouse', 'employee')]:
+                res = self.app.post('/api/quick-login', data=json.dumps({'username': username}), content_type='application/json')
+                self.assertEqual(res.status_code, 200)
+                user_data = json.loads(res.data)
+                self.assertTrue(user_data['success'])
+                self.assertEqual(user_data['username'], username)
+                self.assertEqual(user_data['role'], expected_role)
+                
+                # Check auth status confirms login
+                res_status = self.app.get('/api/auth-status')
+                status_data = json.loads(res_status.data)
+                self.assertTrue(status_data['authenticated'])
+                self.assertEqual(status_data['username'], username)
+                self.assertEqual(status_data['role'], expected_role)
+                self.assertTrue(status_data['boss_mode'])
+                
+                # Logout for next user
+                self.app.post('/api/logout')
+
+            # Invalid quick login username -> 400
+            res = self.app.post('/api/quick-login', data=json.dumps({'username': 'nonexistent'}), content_type='application/json')
+            self.assertEqual(res.status_code, 400)
+            
+        print("  BOSS mode and quick-login test passed successfully!")
+
 if __name__ == '__main__':
     unittest.main()
 

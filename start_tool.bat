@@ -2,7 +2,7 @@
 cd /d "%~dp0"
 
 echo =========================================
-echo    RMS Warehouse Document Generator      
+echo  RMS ODM (Operational Data Management)   
 echo =========================================
 echo.
 

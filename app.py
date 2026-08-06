@@ -13,24 +13,30 @@ from pdf_generator import generate_printing_slip, generate_commercial_invoice
 import pymongo
 from datetime import datetime
 
-app = Flask(__name__, static_folder='static', static_url_path='')
-app.secret_key = os.environ.get('SECRET_KEY', 'rms-warehouse-secret-key-123')
-
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
-# Load MONGODB_URI from environment or .env file
-MONGODB_URI = os.environ.get('MONGODB_URI')
-if not MONGODB_URI:
+def load_dotenv():
     env_path = os.path.join(BASE_DIR, '.env')
     if os.path.exists(env_path):
         try:
             with open(env_path, 'r', encoding='utf-8') as f:
                 for line in f:
-                    if line.startswith('MONGODB_URI='):
-                        MONGODB_URI = line.strip().split('=', 1)[1]
-                        break
+                    line = line.strip()
+                    if not line or line.startswith('#'):
+                        continue
+                    if '=' in line:
+                        key, val = line.split('=', 1)
+                        os.environ[key.strip()] = val.strip()
         except Exception as e:
-            print(f"Error reading .env file: {e}")
+            print(f"Error loading env file: {e}")
+
+load_dotenv()
+
+app = Flask(__name__, static_folder='static', static_url_path='')
+app.secret_key = os.environ.get('SECRET_KEY', 'rms-odm-secret-key-123')
+
+# Load MONGODB_URI from environment
+MONGODB_URI = os.environ.get('MONGODB_URI')
 
 MONGO_CLIENT = None
 
@@ -150,7 +156,8 @@ def calculate_record_hash(rec):
         'line_num', 'hs_code', 'shipped_date', 'invoice_status', 'outbound_l',
         'outbound_w', 'outbound_h', 'outbound_weight', 'outbound_carrier', 'outbound_tracking',
         'crating_charges', 'shipping_charges', 'customer_contact', 'outbound_notes',
-        'no_of_boxes', 'photo', 'report'
+        'no_of_boxes', 'photo', 'report',
+        'payment_type', 'payment_reference', 'payment_date', 'payment_mode'
     ]
     content = "|".join(str(rec.get(k, "")).strip() for k in keys)
     import hashlib
@@ -307,6 +314,10 @@ def parse_excel_database(file_path, sheet_name=None, header_row=1):
         receiving_docs_idx = next((i for i, h in enumerate(headers_clean) if "receiving documents" in h or "receiving_documents" in h), -1)
         inv_date_idx = next((i for i, h in enumerate(headers_clean) if "invoice date" in h or "invoice_date" in h or "inv date" in h), -1)
         inv_num_idx = next((i for i, h in enumerate(headers_clean) if "invoice number" in h or "invoice_number" in h or "invoice #" in h or "inv #" in h), -1)
+        pay_type_idx = next((i for i, h in enumerate(headers_clean) if "payment type" in h or "payment_type" in h or "pay type" in h), -1)
+        pay_ref_idx = next((i for i, h in enumerate(headers_clean) if "payment reference" in h or "payment_reference" in h or "payment ref" in h or "payment_ref" in h or "pay ref" in h), -1)
+        pay_date_idx = next((i for i, h in enumerate(headers_clean) if "payment date" in h or "payment_date" in h or "pay date" in h), -1)
+        pay_mode_idx = next((i for i, h in enumerate(headers_clean) if "payment mode" in h or "payment_mode" in h or "pay mode" in h), -1)
         
         consecutive_empty_count = 0
         
@@ -338,7 +349,7 @@ def parse_excel_database(file_path, sheet_name=None, header_row=1):
             if any("cancelled" in cell.lower() for cell in row):
                 continue
                 
-            max_len = max(34, boxes_idx + 1, photo_idx + 1, report_idx + 1, captures_idx + 1, receiving_docs_idx + 1, inv_date_idx + 1, inv_num_idx + 1)
+            max_len = max(34, boxes_idx + 1, photo_idx + 1, report_idx + 1, captures_idx + 1, receiving_docs_idx + 1, inv_date_idx + 1, inv_num_idx + 1, pay_type_idx + 1, pay_ref_idx + 1, pay_date_idx + 1, pay_mode_idx + 1)
             if len(row) < max_len:
                 row = row + [""] * (max_len - len(row))
                 
@@ -385,6 +396,10 @@ def parse_excel_database(file_path, sheet_name=None, header_row=1):
                 'receiving_documents': parse_captures(row[receiving_docs_idx]) if receiving_docs_idx != -1 else [],
                 'invoice_date': row[inv_date_idx].strip() if inv_date_idx != -1 and len(row) > inv_date_idx else "",
                 'invoice_number': row[inv_num_idx].strip() if inv_num_idx != -1 and len(row) > inv_num_idx else row[18].strip(),
+                'payment_type': row[pay_type_idx].strip() if pay_type_idx != -1 and len(row) > pay_type_idx else "",
+                'payment_reference': row[pay_ref_idx].strip() if pay_ref_idx != -1 and len(row) > pay_ref_idx else "",
+                'payment_date': row[pay_date_idx].strip() if pay_date_idx != -1 and len(row) > pay_date_idx else "",
+                'payment_mode': row[pay_mode_idx].strip() if pay_mode_idx != -1 and len(row) > pay_mode_idx else "",
             }
             record['row_hash'] = calculate_record_hash(record)
             
@@ -540,15 +555,40 @@ def logout():
     return jsonify({'success': True})
 
 
+@app.route('/api/quick-login', methods=['POST'])
+def quick_login():
+    if os.environ.get('MODE', '').strip().upper() != 'BOSS':
+        return jsonify({'error': 'Quick login is only allowed in BOSS mode.'}), 403
+    
+    data = request.json or {}
+    username = data.get('username')
+    if not username or username not in USERS:
+        return jsonify({'error': 'Invalid username for quick login.'}), 400
+        
+    user = USERS[username]
+    session['username'] = username
+    session['role'] = user['role']
+    return jsonify({
+        'success': True,
+        'username': username,
+        'role': user['role']
+    })
+
+
 @app.route('/api/auth-status', methods=['GET'])
 def auth_status():
+    boss_mode = (os.environ.get('MODE', '').strip().upper() == 'BOSS')
     if 'username' in session:
         return jsonify({
             'authenticated': True,
             'username': session['username'],
-            'role': session.get('role', 'employee')
+            'role': session.get('role', 'employee'),
+            'boss_mode': boss_mode
         })
-    return jsonify({'authenticated': False})
+    return jsonify({
+        'authenticated': False,
+        'boss_mode': boss_mode
+    })
 
 
 @app.before_request
@@ -557,7 +597,7 @@ def check_auth():
         return
         
     # Exclude auth APIs
-    if request.path.startswith('/api/') and request.path not in ['/api/login', '/api/logout', '/api/auth-status']:
+    if request.path.startswith('/api/') and request.path not in ['/api/login', '/api/quick-login', '/api/logout', '/api/auth-status']:
         username = session.get('username')
         if not username:
             return jsonify({'error': 'Unauthorized. Please log in.'}), 401
@@ -1191,6 +1231,82 @@ def ensure_invoice_number_header_excel(sheet, header_row_idx):
     return inv_num_idx
 
 
+def ensure_payment_type_header_excel(sheet, header_row_idx):
+    max_col = sheet.max_column
+    headers = [sheet.cell(row=header_row_idx, column=c).value for c in range(1, max_col + 1)]
+    headers_clean = [str(h).strip().lower() if h is not None else "" for h in headers]
+    
+    idx = -1
+    for i, h in enumerate(headers_clean):
+        if "payment type" in h or "payment_type" in h or "pay type" in h:
+            idx = i + 1
+            break
+            
+    if idx == -1:
+        new_col = len(headers) + 1
+        sheet.cell(row=header_row_idx, column=new_col, value="Payment Type")
+        idx = new_col
+        
+    return idx
+
+
+def ensure_payment_reference_header_excel(sheet, header_row_idx):
+    max_col = sheet.max_column
+    headers = [sheet.cell(row=header_row_idx, column=c).value for c in range(1, max_col + 1)]
+    headers_clean = [str(h).strip().lower() if h is not None else "" for h in headers]
+    
+    idx = -1
+    for i, h in enumerate(headers_clean):
+        if "payment reference" in h or "payment_reference" in h or "payment ref" in h or "payment_ref" in h or "pay ref" in h:
+            idx = i + 1
+            break
+            
+    if idx == -1:
+        new_col = len(headers) + 1
+        sheet.cell(row=header_row_idx, column=new_col, value="Payment Reference")
+        idx = new_col
+        
+    return idx
+
+
+def ensure_payment_date_header_excel(sheet, header_row_idx):
+    max_col = sheet.max_column
+    headers = [sheet.cell(row=header_row_idx, column=c).value for c in range(1, max_col + 1)]
+    headers_clean = [str(h).strip().lower() if h is not None else "" for h in headers]
+    
+    idx = -1
+    for i, h in enumerate(headers_clean):
+        if "payment date" in h or "payment_date" in h or "pay date" in h:
+            idx = i + 1
+            break
+            
+    if idx == -1:
+        new_col = len(headers) + 1
+        sheet.cell(row=header_row_idx, column=new_col, value="Payment Date")
+        idx = new_col
+        
+    return idx
+
+
+def ensure_payment_mode_header_excel(sheet, header_row_idx):
+    max_col = sheet.max_column
+    headers = [sheet.cell(row=header_row_idx, column=c).value for c in range(1, max_col + 1)]
+    headers_clean = [str(h).strip().lower() if h is not None else "" for h in headers]
+    
+    idx = -1
+    for i, h in enumerate(headers_clean):
+        if "payment mode" in h or "payment_mode" in h or "pay mode" in h:
+            idx = i + 1
+            break
+            
+    if idx == -1:
+        new_col = len(headers) + 1
+        sheet.cell(row=header_row_idx, column=new_col, value="Payment Mode")
+        idx = new_col
+        
+    return idx
+
+
 def update_excel_records(file_path, sheet_name, header_row_idx, updates):
     wb = openpyxl.load_workbook(file_path)
     if not sheet_name or sheet_name not in wb.sheetnames:
@@ -1274,6 +1390,19 @@ def update_excel_records(file_path, sheet_name, header_row_idx, updates):
         if 'invoice_number' in update:
             inv_n_col = ensure_invoice_number_header_excel(sheet, header_row_idx)
             sheet.cell(row=row_id, column=inv_n_col, value=cast_val(update['invoice_number']))
+        if 'payment_type' in update:
+            pt_col = ensure_payment_type_header_excel(sheet, header_row_idx)
+            sheet.cell(row=row_id, column=pt_col, value=cast_val(update['payment_type']))
+        if 'payment_reference' in update or 'payment_ref' in update:
+            pref_val = update.get('payment_reference', update.get('payment_ref', ''))
+            pref_col = ensure_payment_reference_header_excel(sheet, header_row_idx)
+            sheet.cell(row=row_id, column=pref_col, value=cast_val(pref_val))
+        if 'payment_date' in update:
+            pd_col = ensure_payment_date_header_excel(sheet, header_row_idx)
+            sheet.cell(row=row_id, column=pd_col, value=cast_val(update['payment_date']))
+        if 'payment_mode' in update:
+            pm_col = ensure_payment_mode_header_excel(sheet, header_row_idx)
+            sheet.cell(row=row_id, column=pm_col, value=cast_val(update['payment_mode']))
 
         # Outbound / shipping / order entry fields
         if 'part_received' in update:
@@ -1352,7 +1481,7 @@ def update_records():
     
     # Completed Record restriction: Non-admins cannot edit operational fields on completed records
     role = session.get('role', 'employee')
-    ACCOUNTING_FIELDS = {'row_id', 'row_hash', 'received_date', 'invoice_status', 'invoice_date', 'invoice_number'}
+    ACCOUNTING_FIELDS = {'row_id', 'row_hash', 'received_date', 'invoice_status', 'invoice_date', 'invoice_number', 'payment_type', 'payment_reference', 'payment_ref', 'payment_date', 'payment_mode'}
     if role != 'admin':
         current_records = load_current_database()
         records_by_id = {r['row_id']: r for r in current_records if 'row_id' in r}

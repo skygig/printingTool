@@ -1467,6 +1467,114 @@ body:not(.light-theme) .scan-dropdown-item:hover {
     }
 }
 
+/* Boss Mode Quick Login Styles */
+.boss-login-section {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    margin-top: 4px;
+}
+
+.boss-login-section.hidden {
+    display: none;
+}
+
+.boss-login-divider {
+    display: flex;
+    align-items: center;
+    text-align: center;
+    color: var(--text-tertiary, #94a3b8);
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 1px;
+    margin: 4px 0;
+}
+
+.boss-login-divider::before,
+.boss-login-divider::after {
+    content: '';
+    flex: 1;
+    border-bottom: 1px solid var(--border-color, rgba(255, 255, 255, 0.1));
+}
+
+.boss-login-divider span {
+    padding: 0 10px;
+}
+
+.boss-login-header {
+    text-align: center;
+}
+
+.boss-login-title {
+    font-size: 14px;
+    font-weight: 700;
+    color: var(--text-primary, #f8fafc);
+    letter-spacing: 0.5px;
+    text-transform: uppercase;
+}
+
+.boss-user-grid {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 10px;
+}
+
+.btn-boss-user {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 12px;
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid var(--card-border, rgba(255, 255, 255, 0.1));
+    border-radius: 12px;
+    cursor: pointer;
+    transition: all 0.2s ease;
+    text-align: left;
+}
+
+.btn-boss-user:hover {
+    background: rgba(99, 102, 241, 0.12);
+    border-color: rgba(99, 102, 241, 0.4);
+    transform: translateY(-2px);
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
+}
+
+.boss-user-avatar {
+    font-size: 18px;
+    flex-shrink: 0;
+}
+
+.boss-user-info {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+}
+
+.boss-username {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text-primary, #f1f5f9);
+    text-transform: capitalize;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.boss-user-role {
+    font-size: 10px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+}
+
+.boss-user-role.admin {
+    color: #60a5fa;
+}
+
+.boss-user-role.employee {
+    color: #34d399;
+}
+
 /* Modal Styling & Light Theme Overrides */
 @keyframes modalSlideUp {
     from {

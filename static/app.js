@@ -387,8 +387,31 @@ const inputOrderDate = document.getElementById('order_date');
 const inputWeight = document.getElementById('weight');
 const inputOutboundL = document.getElementById('outbound_l');
 const inputOutboundW = document.getElementById('outbound_w');
-const inputOutboundH = document.getElementById('outbound_h');
 const inputCarrier = document.getElementById('outbound_carrier');
+const inputCarrierOther = document.getElementById('outbound_carrier_other');
+
+function getEffectiveCarrierValue() {
+    if (!inputCarrier) return '';
+    const selVal = inputCarrier.value.trim();
+    if (selVal === 'Others' || selVal === 'Other') {
+        return inputCarrierOther ? (inputCarrierOther.value.trim() || 'Others') : 'Others';
+    }
+    return selVal;
+}
+
+if (inputCarrier && inputCarrierOther) {
+    inputCarrier.addEventListener('change', () => {
+        if (inputCarrier.value === 'Others' || inputCarrier.value === 'Other') {
+            inputCarrierOther.classList.remove('hidden');
+            inputCarrierOther.style.display = 'block';
+            inputCarrierOther.focus();
+        } else {
+            inputCarrierOther.classList.add('hidden');
+            inputCarrierOther.style.display = 'none';
+            inputCarrierOther.value = '';
+        }
+    });
+}
 const inputOutboundTracking = document.getElementById('outbound_tracking');
 const txtSoldTo = document.getElementById('sold_to_address');
 const txtShipTo = document.getElementById('ship_to_address');
@@ -843,6 +866,39 @@ window.addEventListener('DOMContentLoaded', () => {
         });
     }
 
+    // Boss Mode Quick Login handler
+    document.querySelectorAll('.btn-boss-user').forEach(btn => {
+        btn.addEventListener('click', () => {
+            const username = btn.getAttribute('data-username');
+            if (!username) return;
+            const loginError = document.getElementById('login-error');
+            if (loginError) loginError.classList.add('hidden');
+            
+            fetch('/api/quick-login', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json'
+                },
+                body: JSON.stringify({ username })
+            })
+            .then(res => {
+                if (!res.ok) {
+                    return res.json().then(data => { throw new Error(data.error || 'Quick login failed'); });
+                }
+                return res.json();
+            })
+            .then(data => {
+                checkAuthStatus();
+            })
+            .catch(err => {
+                if (loginError) {
+                    loginError.textContent = err.message || 'Quick login failed.';
+                    loginError.classList.remove('hidden');
+                }
+            });
+        });
+    });
+
     // Logout button handler
     const btnLogout = document.getElementById('btn-logout');
     if (btnLogout) {
@@ -880,6 +936,15 @@ function checkAuthStatus() {
     fetch('/api/auth-status')
         .then(res => res.json())
         .then(data => {
+            const bossLoginSection = document.getElementById('boss-login-section');
+            if (bossLoginSection) {
+                if (data.boss_mode) {
+                    bossLoginSection.classList.remove('hidden');
+                } else {
+                    bossLoginSection.classList.add('hidden');
+                }
+            }
+
             if (data.authenticated) {
                 currentUserRole = data.role || 'employee';
                 currentUsername = data.username || '';
@@ -1274,6 +1339,10 @@ function selectRow(record, trElement) {
             const invStatus = (item.invoice_status || '').trim() || 'To Be Invoiced';
             const invDate = (item.invoice_date || '').trim();
             const invNum = (item.invoice_number || item.rms_invoice || '').trim();
+            const payType = (item.payment_type || '').trim();
+            const payRef = (item.payment_reference || item.payment_ref || '').trim();
+            const payDate = (item.payment_date || '').trim();
+            const payMode = (item.payment_mode || '').trim();
 
             card.innerHTML = `
                 <div class="item-card-header">
@@ -1296,7 +1365,7 @@ function selectRow(record, trElement) {
                     </div>
                 </div>
                 <div class="accounting-inputs-section" style="margin-top: 14px; padding-top: 12px; border-top: 1px dashed var(--card-border);">
-                    <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 14px;">
+                    <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-bottom: 12px;">
                         <div class="form-group">
                             <label>Invoice Date</label>
                             <input type="text" class="item-invoice-date" placeholder="MM/DD/YYYY" value="${invDate}">
@@ -1304,6 +1373,25 @@ function selectRow(record, trElement) {
                         <div class="form-group">
                             <label>Invoice Number</label>
                             <input type="text" class="item-invoice-number" placeholder="Invoice #" value="${invNum}">
+                        </div>
+                    </div>
+                    <div style="font-weight: 600; font-size: 0.8rem; color: var(--text-secondary); margin-bottom: 8px;">Payment Details</div>
+                    <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 14px;">
+                        <div class="form-group">
+                            <label>Payment Type</label>
+                            <input type="text" class="item-payment-type" placeholder="e.g. Full / Partial" value="${payType}">
+                        </div>
+                        <div class="form-group">
+                            <label>Payment Reference</label>
+                            <input type="text" class="item-payment-reference" placeholder="e.g. Check # / Ref #" value="${payRef}">
+                        </div>
+                        <div class="form-group">
+                            <label>Payment Date</label>
+                            <input type="text" class="item-payment-date" placeholder="MM/DD/YYYY" value="${payDate}">
+                        </div>
+                        <div class="form-group">
+                            <label>Payment Mode</label>
+                            <input type="text" class="item-payment-mode" placeholder="e.g. Wire / Check / ACH" value="${payMode}">
                         </div>
                     </div>
                 </div>
@@ -1317,6 +1405,17 @@ function selectRow(record, trElement) {
                     }
                 });
             }
+            const payRefInput = card.querySelector('.item-payment-reference');
+            const payModeInput = card.querySelector('.item-payment-mode');
+            const payDateInput = card.querySelector('.item-payment-date');
+            const autoFillPayDate = () => {
+                if (((payRefInput && payRefInput.value.trim() !== '') || (payModeInput && payModeInput.value.trim() !== '')) && payDateInput && !payDateInput.value.trim()) {
+                    payDateInput.value = getFormattedToday();
+                }
+            };
+            if (payRefInput) payRefInput.addEventListener('input', autoFillPayDate);
+            if (payModeInput) payModeInput.addEventListener('input', autoFillPayDate);
+
             itemsContainer.appendChild(card);
             return;
         }
@@ -1536,19 +1635,34 @@ function selectRow(record, trElement) {
 
     renderBoxInputsUI('shipping', numBoxes, weightsVal, lVal, wVal, hVal);
     
-    // Pre-fill Carrier (Dropdown)
+    // Pre-fill Carrier (Dropdown & Other Input)
     if (inputCarrier) {
         const rawCarrier = (record.outbound_carrier || '').trim();
         if (rawCarrier) {
             const options = Array.from(inputCarrier.options).map(o => o.value);
-            const matchedOption = options.find(opt => opt.toLowerCase() === rawCarrier.toLowerCase());
+            const matchedOption = options.find(opt => opt.toLowerCase() === rawCarrier.toLowerCase() && opt.toLowerCase() !== 'others');
             if (matchedOption) {
                 inputCarrier.value = matchedOption;
+                if (inputCarrierOther) {
+                    inputCarrierOther.value = '';
+                    inputCarrierOther.classList.add('hidden');
+                    inputCarrierOther.style.display = 'none';
+                }
             } else {
                 inputCarrier.value = 'Others';
+                if (inputCarrierOther) {
+                    inputCarrierOther.value = rawCarrier.toLowerCase() === 'others' ? '' : rawCarrier;
+                    inputCarrierOther.classList.remove('hidden');
+                    inputCarrierOther.style.display = 'block';
+                }
             }
         } else {
             inputCarrier.value = '';
+            if (inputCarrierOther) {
+                inputCarrierOther.value = '';
+                inputCarrierOther.classList.add('hidden');
+                inputCarrierOther.style.display = 'none';
+            }
         }
     }
     if (inputOutboundTracking) {
@@ -1729,6 +1843,10 @@ function handleSaveShippingChanges(e) {
 
             const invDate = card.querySelector('.item-invoice-date')?.value.trim() || '';
             const invNum = card.querySelector('.item-invoice-number')?.value.trim() || '';
+            const payType = card.querySelector('.item-payment-type')?.value.trim() || '';
+            const payRef = card.querySelector('.item-payment-reference')?.value.trim() || '';
+            const payDate = card.querySelector('.item-payment-date')?.value.trim() || '';
+            const payMode = card.querySelector('.item-payment-mode')?.value.trim() || '';
             const isBothEntered = invDate !== '' && invNum !== '';
             const invStatus = isBothEntered ? 'Invoiced' : 'To Be Invoiced';
 
@@ -1737,7 +1855,11 @@ function handleSaveShippingChanges(e) {
                 row_hash: rec.row_hash,
                 invoice_status: invStatus,
                 invoice_date: invDate,
-                invoice_number: invNum
+                invoice_number: invNum,
+                payment_type: payType,
+                payment_reference: payRef,
+                payment_date: payDate,
+                payment_mode: payMode
             });
         });
 
@@ -1808,7 +1930,7 @@ function handleSaveShippingChanges(e) {
     const orderDateVal = inputOrderDate.value.trim();
     const shipToVal = txtShipTo.value.trim();
     const shippedDateVal = inputShippedDate.value.trim();
-    const carrierVal = inputCarrier.value.trim();
+    const carrierVal = getEffectiveCarrierValue();
     const outboundTrackingVal = inputOutboundTracking ? inputOutboundTracking.value.trim() : '';
 
     // Read box weights & dimensions
@@ -1903,7 +2025,7 @@ function handleSendEmail(e) {
     const weightVal = inputWeight.value.trim();
     const shipToVal = txtShipTo.value.trim();
     const shippedDateVal = inputShippedDate.value.trim();
-    const carrierVal = inputCarrier.value.trim();
+    const carrierVal = getEffectiveCarrierValue();
     const outboundTrackingVal = inputOutboundTracking ? inputOutboundTracking.value.trim() : '';
     
     const cards = document.querySelectorAll('.item-edit-card');
@@ -3467,6 +3589,10 @@ function handleReceiveAction() {
                 const invStatus = (item.invoice_status || '').trim() || 'To Be Invoiced';
                 const invDate = (item.invoice_date || '').trim();
                 const invNum = (item.invoice_number || item.rms_invoice || '').trim();
+                const payType = (item.payment_type || '').trim();
+                const payRef = (item.payment_reference || item.payment_ref || '').trim();
+                const payDate = (item.payment_date || '').trim();
+                const payMode = (item.payment_mode || '').trim();
 
                 card.innerHTML = `
                     <div class="item-card-header">
@@ -3489,7 +3615,7 @@ function handleReceiveAction() {
                         </div>
                     </div>
                     <div class="accounting-inputs-section" style="margin-top: 14px; padding-top: 12px; border-top: 1px dashed var(--card-border);">
-                        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 14px;">
+                        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-bottom: 12px;">
                             <div class="form-group">
                                 <label>Invoice Date</label>
                                 <input type="text" class="item-invoice-date" placeholder="MM/DD/YYYY" value="${invDate}">
@@ -3497,6 +3623,25 @@ function handleReceiveAction() {
                             <div class="form-group">
                                 <label>Invoice Number</label>
                                 <input type="text" class="item-invoice-number" placeholder="Invoice #" value="${invNum}">
+                            </div>
+                        </div>
+                        <div style="font-weight: 600; font-size: 0.8rem; color: var(--text-secondary); margin-bottom: 8px;">Payment Details</div>
+                        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 14px;">
+                            <div class="form-group">
+                                <label>Payment Type</label>
+                                <input type="text" class="item-payment-type" placeholder="e.g. Full / Partial" value="${payType}">
+                            </div>
+                            <div class="form-group">
+                                <label>Payment Reference</label>
+                                <input type="text" class="item-payment-reference" placeholder="e.g. Check # / Ref #" value="${payRef}">
+                            </div>
+                            <div class="form-group">
+                                <label>Payment Date</label>
+                                <input type="text" class="item-payment-date" placeholder="MM/DD/YYYY" value="${payDate}">
+                            </div>
+                            <div class="form-group">
+                                <label>Payment Mode</label>
+                                <input type="text" class="item-payment-mode" placeholder="e.g. Wire / Check / ACH" value="${payMode}">
                             </div>
                         </div>
                     </div>
@@ -3510,6 +3655,17 @@ function handleReceiveAction() {
                         }
                     });
                 }
+                const payRefInput = card.querySelector('.item-payment-reference');
+                const payModeInput = card.querySelector('.item-payment-mode');
+                const payDateInput = card.querySelector('.item-payment-date');
+                const autoFillPayDate = () => {
+                    if (((payRefInput && payRefInput.value.trim() !== '') || (payModeInput && payModeInput.value.trim() !== '')) && payDateInput && !payDateInput.value.trim()) {
+                        payDateInput.value = getFormattedToday();
+                    }
+                };
+                if (payRefInput) payRefInput.addEventListener('input', autoFillPayDate);
+                if (payModeInput) payModeInput.addEventListener('input', autoFillPayDate);
+
                 recItemsContainer.appendChild(card);
                 return;
             }
@@ -3716,6 +3872,10 @@ function handleReceivingSave(e) {
 
             const invDate = card.querySelector('.item-invoice-date')?.value.trim() || '';
             const invNum = card.querySelector('.item-invoice-number')?.value.trim() || '';
+            const payType = card.querySelector('.item-payment-type')?.value.trim() || '';
+            const payRef = card.querySelector('.item-payment-reference')?.value.trim() || '';
+            const payDate = card.querySelector('.item-payment-date')?.value.trim() || '';
+            const payMode = card.querySelector('.item-payment-mode')?.value.trim() || '';
             const isBothEntered = invDate !== '' && invNum !== '';
             const invStatus = isBothEntered ? 'Invoiced' : 'To Be Invoiced';
 
@@ -3724,7 +3884,11 @@ function handleReceivingSave(e) {
                 row_hash: rec.row_hash,
                 invoice_status: invStatus,
                 invoice_date: invDate,
-                invoice_number: invNum
+                invoice_number: invNum,
+                payment_type: payType,
+                payment_reference: payRef,
+                payment_date: payDate,
+                payment_mode: payMode
             });
         });
 

@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>RMS Warehouse</title>
+    <title>RMS ODM (Operational Data Management)</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
@@ -24,7 +24,7 @@
       <div class="app-header-inner">
         <div class="logo-area">
           <span class="logo-icon">📦</span>
-          <h1>RMS Warehouse</h1>
+          <h1>RMS ODM</h1>
         </div>
         <div class="header-actions">
           <div id="user-profile-badge" class="user-badge hidden">
@@ -497,6 +497,13 @@
                     <option value="Shippo">Shippo</option>
                     <option value="Others">Others</option>
                   </select>
+                  <input
+                    type="text"
+                    id="outbound_carrier_other"
+                    class="hidden"
+                    placeholder="Enter Carrier Name"
+                    style="margin-top: 8px;"
+                  />
                 </div>
 
                 <div class="form-group">
@@ -1182,7 +1189,7 @@
       <div class="login-card">
         <div class="login-header">
           <span class="login-logo-icon">📦</span>
-          <h2>RMS Warehouse Login</h2>
+          <h2>RMS ODM Login</h2>
           <p>Please enter your credentials to access the system</p>
         </div>
         <form id="login-form">
@@ -1211,6 +1218,46 @@
             Sign In
           </button>
         </form>
+
+        <!-- Boss Quick Login Section -->
+        <div id="boss-login-section" class="boss-login-section hidden">
+          <div class="boss-login-divider">
+            <span>OR</span>
+          </div>
+          <div class="boss-login-header">
+            <span class="boss-login-title">Login As</span>
+          </div>
+          <div class="boss-user-grid">
+            <button type="button" class="btn-boss-user" data-username="raj">
+              <span class="boss-user-avatar">👤</span>
+              <div class="boss-user-info">
+                <span class="boss-username">raj</span>
+                <span class="boss-user-role admin">Admin</span>
+              </div>
+            </button>
+            <button type="button" class="btn-boss-user" data-username="sales">
+              <span class="boss-user-avatar">💼</span>
+              <div class="boss-user-info">
+                <span class="boss-username">sales</span>
+                <span class="boss-user-role admin">Admin</span>
+              </div>
+            </button>
+            <button type="button" class="btn-boss-user" data-username="accounting">
+              <span class="boss-user-avatar">📊</span>
+              <div class="boss-user-info">
+                <span class="boss-username">accounting</span>
+                <span class="boss-user-role employee">Employee</span>
+              </div>
+            </button>
+            <button type="button" class="btn-boss-user" data-username="warehouse">
+              <span class="boss-user-avatar">🏭</span>
+              <div class="boss-user-info">
+                <span class="boss-username">warehouse</span>
+                <span class="boss-user-role employee">Employee</span>
+              </div>
+            </button>
+          </div>
+        </div>
       </div>
     </div>
 

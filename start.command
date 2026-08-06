@@ -3,7 +3,7 @@
 cd "$(dirname "$0")"
 
 echo "========================================="
-echo "   RMS Warehouse Document Generator   "
+echo " RMS ODM (Operational Data Management)   "
 echo "========================================="
 echo ""
 echo "Activating virtual environment..."
