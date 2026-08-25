@@ -1,8 +1,7 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import { useRouter } from 'next/navigation';
-import Cookies from 'js-cookie';
 
 export default function LoginPage() {
   const router = useRouter();
@@ -11,28 +10,33 @@ export default function LoginPage() {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
 
-  useEffect(() => {
-    // If already logged in, redirect to scan page
-    const user = Cookies.get('scan_user');
-    if (user === 'raj@rmsint.net') {
-      router.push('/scan');
-    }
-  }, [router]);
+  // Signed-in visitors are redirected by middleware before this page renders.
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
     setLoading(true);
 
-    // Mock credentials check
-    if (username.trim() === 'raj@rmsint.net' && password === 'plainfield1$') {
-      // Store scan_user in cookies with 1 month (30 days) expiry
-      Cookies.set('scan_user', 'raj@rmsint.net', { expires: 30 });
-      router.push('/scan');
-    } else {
-      setError('Invalid username or password');
-      setLoading(false);
+    try {
+      // Credentials are checked on the server; on success it sets a signed,
+      // httpOnly session cookie that page scripts cannot read or forge.
+      const res = await fetch('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: username.trim(), password }),
+      });
+      const data = await res.json().catch(() => ({}));
+
+      if (res.ok && data.success) {
+        router.push('/scan');
+        router.refresh();
+        return;
+      }
+      setError(data.error || 'Invalid username or password');
+    } catch {
+      setError('Could not reach the server. Please try again.');
     }
+    setLoading(false);
   };
 
   return (

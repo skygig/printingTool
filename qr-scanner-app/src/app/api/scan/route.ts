@@ -1,9 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server';
 import clientPromise from '@/lib/mongodb';
+import { getSessionUser } from '@/lib/auth';
 
-const SHARED_API_TOKEN = process.env.SHARED_API_TOKEN || 'd4b8e21a-7b3e-4d56-bc98-fa39e6a39281';
+const SHARED_API_TOKEN = process.env.SHARED_API_TOKEN;
 
 function isAuthorized(request: NextRequest): boolean {
+  // No configured token means no caller can be authorized, rather than
+  // everyone sharing a token that is checked into source control.
+  if (!SHARED_API_TOKEN) return false;
   const authHeader = request.headers.get('authorization');
   return authHeader === `Bearer ${SHARED_API_TOKEN}`;
 }
@@ -45,8 +49,8 @@ export async function GET(request: NextRequest) {
 export async function POST(request: NextRequest) {
   try {
     // Basic auth check from cookies
-    const scanUser = request.cookies.get('scan_user')?.value;
-    if (scanUser !== 'raj@rmsint.net') {
+    const scanUser = await getSessionUser(request);
+    if (!scanUser) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 

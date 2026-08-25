@@ -63,6 +63,19 @@ def clean_date(date_val):
     return date_str
 
 
+def para_text(value):
+    """Coerce a value to text that is safe inside a reportlab Paragraph.
+
+    Paragraph parses its input as mini-XML: an unescaped '<' or '&' either
+    swallows the surrounding text (e.g. a description like 'SEAL <TYPE-A>')
+    or aborts parsing. Non-string values (JSON numbers) would raise instead.
+    """
+    from xml.sax.saxutils import escape as _xml_escape
+    if value is None:
+        return ""
+    return _xml_escape(str(value))
+
+
 def generate_printing_slip(output_path, data):
     """
     Generates a Printing/Packing Slip PDF that matches the exact visual grid format
@@ -183,7 +196,7 @@ def generate_printing_slip(output_path, data):
         
     exporter_text = f"""
     Plainfield, IL 60585<br/>
-    Tax ID {data.get('tax_id', '36-4426459')}<br/>
+    Tax ID {para_text(data.get('tax_id') or '36-4426459')}<br/>
     """
     left_header = [
         logo_flowable,
@@ -193,7 +206,7 @@ def generate_printing_slip(output_path, data):
     
     # Date sub-table
     date_data = [
-        [Paragraph("Date", meta_header_style), Paragraph(date_val, meta_value_style)]
+        [Paragraph("Date", meta_header_style), Paragraph(para_text(date_val), meta_value_style)]
     ]
     date_table = Table(date_data, colWidths=[60, 90])
     date_table.setStyle(TableStyle([
@@ -222,8 +235,8 @@ def generate_printing_slip(output_path, data):
     story.append(Spacer(1, 15))
     
     # --- SOLD TO / SHIP TO SECTION (Boxed layout) ---
-    ship_to_html = data.get('ship_to_address', '').replace('\n', '<br/>')
-    sold_to_html = data.get('sold_to_address', '').replace('\n', '<br/>')
+    ship_to_html = para_text(data.get('ship_to_address', '')).replace('\n', '<br/>')
+    sold_to_html = para_text(data.get('sold_to_address', '')).replace('\n', '<br/>')
     
     # Ship To Box
     ship_to_box_data = [
@@ -276,7 +289,7 @@ def generate_printing_slip(output_path, data):
     # --- THREE METADATA TABLES (Order Date, S.O. No, P.O. No) ---
     # 1. Order Date Table
     order_date_data = [
-        [Paragraph("Order Date", meta_header_style), Paragraph(order_date_val, meta_value_style)]
+        [Paragraph("Order Date", meta_header_style), Paragraph(para_text(order_date_val), meta_value_style)]
     ]
     order_date_table = Table(order_date_data, colWidths=[65, 65])
     order_date_table.setStyle(TableStyle([
@@ -288,7 +301,7 @@ def generate_printing_slip(output_path, data):
     
     # 2. S.O. No Table
     so_data = [
-        [Paragraph("S.O. No.", meta_header_style), Paragraph(data.get('customer_po', ''), meta_value_style)]
+        [Paragraph("S.O. No.", meta_header_style), Paragraph(para_text(data.get('customer_po', '')), meta_value_style)]
     ]
     so_table = Table(so_data, colWidths=[60, 70])
     so_table.setStyle(TableStyle([
@@ -300,7 +313,7 @@ def generate_printing_slip(output_path, data):
     
     # 3. P.O. No Table
     po_data = [
-        [Paragraph("P.O. No.", meta_header_style), Paragraph(data.get('customer_po', ''), meta_value_style)]
+        [Paragraph("P.O. No.", meta_header_style), Paragraph(para_text(data.get('customer_po', '')), meta_value_style)]
     ]
     po_table = Table(po_data, colWidths=[60, 70])
     po_table.setStyle(TableStyle([
@@ -357,12 +370,12 @@ def generate_printing_slip(output_path, data):
         ref_num = data.get('ref_num', '')
         
         item_row = [
-            Paragraph(str(line_no), table_cell_center_style),
-            Paragraph(str(part_no), table_cell_style),
-            Paragraph(str(desc), table_cell_style),
-            Paragraph(str(qty), table_cell_center_style),
-            Paragraph(str(backordered), table_cell_center_style),
-            Paragraph(str(ref_num), table_cell_center_style)
+            Paragraph(para_text(line_no), table_cell_center_style),
+            Paragraph(para_text(part_no), table_cell_style),
+            Paragraph(para_text(desc), table_cell_style),
+            Paragraph(para_text(qty), table_cell_center_style),
+            Paragraph(para_text(backordered), table_cell_center_style),
+            Paragraph(para_text(ref_num), table_cell_center_style)
         ]
         items_table_data.append(item_row)
         
@@ -567,7 +580,7 @@ def generate_commercial_invoice(output_path, data):
     exporter_text = f"""
     Plainfield, IL 60585<br/>
     Tel: {data.get('exporter_tel', '+1 708 638 1777')}<br/>
-    Tax ID {data.get('tax_id', '36-4426459')}<br/>
+    Tax ID {para_text(data.get('tax_id') or '36-4426459')}<br/>
     """
     left_header = [
         logo_flowable,
@@ -585,8 +598,8 @@ def generate_commercial_invoice(output_path, data):
     story.append(Spacer(1, 10))
     
     # --- SOLD TO / SHIP TO SECTION ---
-    sold_to_html = data.get('sold_to_address', '').replace('\n', '<br/>')
-    ship_to_html = data.get('ship_to_address', '').replace('\n', '<br/>')
+    sold_to_html = para_text(data.get('sold_to_address', '')).replace('\n', '<br/>')
+    ship_to_html = para_text(data.get('ship_to_address', '')).replace('\n', '<br/>')
     
     address_data = [
         [Paragraph("Sold To", address_title_style), Paragraph("Ship To", address_title_style)],
@@ -609,7 +622,7 @@ def generate_commercial_invoice(output_path, data):
     # --- METADATA TABLE (Size, Weight, PO, Date) ALIGNED TO THE RIGHT ---
     meta_data = [
         [Paragraph("Size in Inches", meta_header_style), Paragraph("Weight in Lbs.", meta_header_style), Paragraph("P.O. No.", meta_header_style), Paragraph("Date", meta_header_style)],
-        [Paragraph(data.get('size', ''), meta_value_style), Paragraph(data.get('weight', ''), meta_value_style), Paragraph(data.get('customer_po', ''), meta_value_style), Paragraph(date_val, meta_value_style)]
+        [Paragraph(para_text(data.get('size', '')), meta_value_style), Paragraph(para_text(data.get('weight', '')), meta_value_style), Paragraph(para_text(data.get('customer_po', '')), meta_value_style), Paragraph(para_text(date_val), meta_value_style)]
     ]
     meta_table = Table(meta_data, colWidths=[80, 80, 85, 80])
     meta_table.setStyle(TableStyle([
@@ -672,6 +685,7 @@ def generate_commercial_invoice(output_path, data):
         qty_ordered = item.get('qty', '0')
         qty_backordered = item.get('backordered', '0')
         amount_str = item.get('amount', '0.00')
+        amount_str = '' if amount_str is None else str(amount_str)
         
         # Add to total
         total_amount_val += safe_float(amount_str)
@@ -684,7 +698,7 @@ def generate_commercial_invoice(output_path, data):
                 pass
                 
         # Build description cell flowables
-        desc_flowables = [Paragraph(part_desc, table_cell_style)]
+        desc_flowables = [Paragraph(para_text(part_desc), table_cell_style)]
         
         # Attach notes to the first item
         if idx == 0:
@@ -693,20 +707,20 @@ def generate_commercial_invoice(output_path, data):
                 desc_flowables.append(Spacer(1, 3))
                 desc_flowables.append(Paragraph("Note:", note_style))
                 for note in notes:
-                    desc_flowables.append(Paragraph(note, note_style))
+                    desc_flowables.append(Paragraph(para_text(note), note_style))
                     
             free_repl = data.get('free_replacement_note', '')
             if free_repl:
                 desc_flowables.append(Spacer(1, 3))
-                desc_flowables.append(Paragraph(free_repl, note_style))
+                desc_flowables.append(Paragraph(para_text(free_repl), note_style))
                 
         item_row = [
-            Paragraph(part_no, table_cell_style),
+            Paragraph(para_text(part_no), table_cell_style),
             desc_flowables,
-            Paragraph(hs_code, table_cell_center_style),
-            Paragraph(qty_ordered, table_cell_center_style),
-            Paragraph(qty_backordered, table_cell_center_style),
-            Paragraph(amount_str, table_cell_right_style)
+            Paragraph(para_text(hs_code), table_cell_center_style),
+            Paragraph(para_text(qty_ordered), table_cell_center_style),
+            Paragraph(para_text(qty_backordered), table_cell_center_style),
+            Paragraph(para_text(amount_str), table_cell_right_style)
         ]
         main_table_data.append(item_row)
     

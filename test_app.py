@@ -464,6 +464,67 @@ class TestDocumentGeneratorApp(unittest.TestCase):
         if os.path.exists(mock_xlsx_path):
             os.remove(mock_xlsx_path)
 
+    def test_row_hash_matches_after_payment_data(self):
+        """A row carrying payment data must still hash identically on both sides.
+
+        Regression: get_excel_row_record() did not read the payment columns that
+        calculate_record_hash() includes, so once a row had payment details every
+        later save was rejected with "modified by another user".
+        """
+        print("Testing row-hash stability with payment columns populated...")
+        import openpyxl
+        import app as app_module
+
+        headers = [
+            "Inbound Date", "RMS PO", "Part Received", "Vendor", "Promise Date", "Inbound Notes",
+            "Vendor Contact", "Received Date", "Inbound Carrier", "Inbound Tracking", "L", "W", "H",
+            "Weight", "Charges", "Outbound Date", "Customer", "Customer PO", "RMS Invoice", "Ship To",
+            "Line #", "HS Code", "Shipped Date", "Invoice Status", "Out L", "Out W", "Out H",
+            "Out Weight", "Out Carrier", "Out Tracking", "Crating", "Shipping", "Customer Contact",
+            "Outbound Notes", "No. of boxes", "photo", "Report", "Invoice Date", "Invoice Number",
+            "Payment Type", "Payment Reference", "Payment Date", "Payment Mode",
+        ]
+        data_row = [""] * len(headers)
+        data_row[1] = "RMSPO-HASH"
+        data_row[2] = "QTY 1 PN TESTPART"
+        data_row[17] = "CPO-HASH"
+        data_row[39] = "Full"
+        data_row[40] = "CHK-8891"
+        data_row[41] = "03/05/2026"
+        data_row[42] = "Check"
+
+        wb = openpyxl.Workbook()
+        sheet = wb.active
+        sheet.title = "Main"
+        for i, h in enumerate(headers, 1):
+            sheet.cell(row=1, column=i, value=h)
+        for i, v in enumerate(data_row, 1):
+            sheet.cell(row=2, column=i, value=v)
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "test_hash_payment.xlsx")
+        wb.save(path)
+
+        try:
+            records = app_module.parse_excel_database(path, "Main", 1)
+            self.assertEqual(len(records), 1)
+            client_hash = records[0]['row_hash']
+
+            wb2 = openpyxl.load_workbook(path)
+            sheet2 = wb2["Main"]
+            boxes_idx, photo_idx, report_idx = app_module.ensure_receiving_headers_excel(sheet2, 1)
+            current = app_module.get_excel_row_record(sheet2, 2, boxes_idx, photo_idx, report_idx, 1)
+            server_hash = app_module.calculate_record_hash(current)
+            wb2.close()
+
+            self.assertEqual(
+                client_hash, server_hash,
+                "Row hash must match on both sides once payment columns are populated."
+            )
+            print("  Row-hash stability with payment data verified.")
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    @unittest.mock.patch.dict(os.environ, {'MAILGUN_API_KEY': 'test-key', 'MAILGUN_DOMAIN': 'mail.example.test'})
     @unittest.mock.patch('urllib.request.urlopen')
     def test_send_email_route(self, mock_urlopen):
         print("Testing /api/send-email endpoint...")

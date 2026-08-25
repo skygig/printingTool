@@ -21,13 +21,17 @@ def generate_docx_labels(template_path, output_path, po_num=None, part_num=None,
         
     body = doc.element.body
     
-    # Store references to the 4 template table XML elements and a spacer paragraph XML element
+    # Store references to the template table XML elements and a spacer paragraph XML element
     table_templates = [copy.deepcopy(t._tbl) for t in doc.tables]
+    # Labels per page is whatever the template actually contains, not a fixed 4.
+    labels_per_page = len(table_templates)
     # In the template, all spacer paragraphs are empty. We'll use doc.paragraphs[0]._p as spacer.
     spacer_template = copy.deepcopy(doc.paragraphs[0]._p) if doc.paragraphs else None
     
     # Clear the body except for the section properties (sectPr)
     sectPr = body.find(docx.oxml.ns.qn('w:sectPr'))
+    if sectPr is None:
+        raise ValueError("Template docx has no section properties (w:sectPr); cannot build labels.")
     for child in list(body):
         if child.tag.endswith('sectPr'):
             continue
@@ -63,7 +67,7 @@ def generate_docx_labels(template_path, output_path, po_num=None, part_num=None,
         
         for q in range(item_qty):
             # 1. Clone and insert table XML
-            tbl_xml = copy.deepcopy(table_templates[label_index % 4])
+            tbl_xml = copy.deepcopy(table_templates[label_index % labels_per_page])
             body.insert(body.index(sectPr), tbl_xml)
             
             # 2. Modify the cloned table contents (run-replacement to preserve styles)
@@ -97,7 +101,7 @@ def generate_docx_labels(template_path, output_path, po_num=None, part_num=None,
             
             # 3. Add separator (spacers on same page, page break between pages)
             if label_index < total_qty - 1:
-                if (label_index + 1) % 4 == 0:
+                if (label_index + 1) % labels_per_page == 0:
                     # Add a page break paragraph before sectPr
                     p = doc.add_paragraph()
                     p.add_run().add_break(docx.enum.text.WD_BREAK.PAGE)

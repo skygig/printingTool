@@ -112,5 +112,9 @@
             "Met-All, LLC. 411 Industrial Drive. Griffith, IN 46319\nAttn: Jeff Griffard 708.606.6942"
         ],
         "contacts": []
+    },
+    "CUST_TEST": {
+        "addresses": [],
+        "contacts": []
     }
 }

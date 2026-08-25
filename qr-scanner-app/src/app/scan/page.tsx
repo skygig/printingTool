@@ -2,7 +2,6 @@
 
 import React, { useState, useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
-import Cookies from 'js-cookie';
 import dynamic from 'next/dynamic';
 
 // Import ScannerWrapper dynamically with SSR disabled
@@ -51,10 +50,14 @@ export default function ScanPage() {
 
   useEffect(() => {
     setMounted(true);
-    const user = Cookies.get('scan_user');
-    if (user !== 'raj@rmsint.net') {
-      router.push('/login');
-    }
+    // Access is enforced server-side by middleware; this is a fallback for a
+    // session that expires while the page is open.
+    fetch('/api/auth/session')
+      .then((res) => res.json())
+      .then((data) => {
+        if (!data.authenticated) router.push('/login');
+      })
+      .catch(() => {});
 
     // Load local history from session storage if exists
     const storedHistory = sessionStorage.getItem('scan_history');
@@ -170,11 +173,17 @@ export default function ScanPage() {
     }
   };
 
-  const handleLogout = () => {
+  const handleLogout = async () => {
     stopCamera();
     stopDocCamera();
-    Cookies.remove('scan_user');
+    // The session cookie is httpOnly, so only the server can clear it.
+    try {
+      await fetch('/api/auth/logout', { method: 'POST' });
+    } catch {
+      // Fall through to the redirect regardless.
+    }
     router.push('/login');
+    router.refresh();
   };
 
   const handleSubmit = async (e?: React.FormEvent) => {

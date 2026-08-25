@@ -33,7 +33,37 @@ def load_dotenv():
 load_dotenv()
 
 app = Flask(__name__, static_folder='static', static_url_path='')
-app.secret_key = os.environ.get('SECRET_KEY', 'rms-odm-secret-key-123')
+def _resolve_secret_key():
+    """Session signing key.
+
+    A constant checked into source would let anyone forge a session cookie, so
+    the key comes from SECRET_KEY, or from a generated file kept beside the app
+    (gitignored) so sessions still survive a restart.
+    """
+    env_key = os.environ.get('SECRET_KEY', '').strip()
+    if env_key:
+        return env_key
+    key_path = os.path.join(BASE_DIR, '.secret_key')
+    try:
+        if os.path.exists(key_path):
+            with open(key_path, 'r', encoding='utf-8') as f:
+                stored = f.read().strip()
+            if stored:
+                return stored
+        generated = os.urandom(32).hex()
+        with open(key_path, 'w', encoding='utf-8') as f:
+            f.write(generated)
+        try:
+            os.chmod(key_path, 0o600)
+        except Exception:
+            pass
+        return generated
+    except Exception as e:
+        print(f"Could not persist session key ({e}); using an in-memory key.")
+        return os.urandom(32)
+
+
+app.secret_key = _resolve_secret_key()
 
 # Load MONGODB_URI from environment
 MONGODB_URI = os.environ.get('MONGODB_URI')
@@ -63,8 +93,6 @@ USERS = {
     'accounting': {'password': 'Acc12361$', 'role': 'employee'},
     'warehouse': {'password': 'Rhea12361$', 'role': 'employee'}
 }
-
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 # Global Database States (Thread-safe-ish for local single-user app)
 CURRENT_DB_NAME = None
@@ -199,7 +227,38 @@ def parse_captures(val):
     return captures
 
 
-def get_excel_row_record(sheet, row_idx, boxes_col_idx, photo_col_idx, report_col_idx):
+def find_header_col(sheet, header_row_idx, needles):
+    """Return the 1-based column index whose header matches any needle, else -1."""
+    try:
+        max_col = sheet.max_column or 0
+    except Exception:
+        return -1
+    for c in range(1, max_col + 1):
+        val = sheet.cell(row=header_row_idx, column=c).value
+        h = str(val).strip().lower() if val is not None else ""
+        if not h:
+            continue
+        if any(n in h for n in needles):
+            return c
+    return -1
+
+
+def read_cell_text(sheet, row_idx, col_idx):
+    """Read one cell as the same normalized string parse_excel_database produces."""
+    if col_idx is None or col_idx < 1:
+        return ""
+    val = sheet.cell(row=row_idx, column=col_idx).value
+    if val is None:
+        return ""
+    if isinstance(val, float) and val.is_integer():
+        return str(int(val))
+    val_str = str(val)
+    if val_str.endswith(" 00:00:00"):
+        val_str = val_str[:-9]
+    return val_str.strip()
+
+
+def get_excel_row_record(sheet, row_idx, boxes_col_idx, photo_col_idx, report_col_idx, header_row_idx=1):
     row = []
     for c in range(1, 35):
         val = sheet.cell(row=row_idx, column=c).value
@@ -270,6 +329,18 @@ def get_excel_row_record(sheet, row_idx, boxes_col_idx, photo_col_idx, report_co
         'photo': photo,
         'report': report,
     }
+
+    # Payment / invoice columns are part of the record hash, so they must be
+    # read here too or the hash will never match the one handed to the client.
+    for key, needles in (
+        ('payment_type', ("payment type", "payment_type", "pay type")),
+        ('payment_reference', ("payment reference", "payment_reference", "payment ref", "payment_ref", "pay ref")),
+        ('payment_date', ("payment date", "payment_date", "pay date")),
+        ('payment_mode', ("payment mode", "payment_mode", "pay mode")),
+    ):
+        col = find_header_col(sheet, header_row_idx, needles)
+        rec[key] = read_cell_text(sheet, row_idx, col) if col != -1 else ""
+
     return rec
 
 
@@ -954,41 +1025,46 @@ def save_order():
                 line_num = str(item.get('line_num', '')).strip()
                 part_received = str(item.get('part_received', '')).strip()
                 
+                def field(key):
+                    """Read a request field as a trimmed string, tolerating null/numbers."""
+                    v = data.get(key)
+                    return '' if v is None else str(v).strip()
+
                 row_data = [
-                    data.get('inbound_date', '').strip(),
-                    data.get('rms_po', '').strip(),
+                    field('inbound_date'),
+                    field('rms_po'),
                     part_received,
-                    data.get('vendor', '').strip(),
-                    data.get('promise_date', '').strip(),
-                    data.get('inbound_notes', '').strip(),
-                    data.get('vendor_contact', '').strip(),
-                    data.get('received_date', '').strip(),
-                    data.get('inbound_carrier', '').strip(),
-                    data.get('inbound_tracking', '').strip(),
-                    data.get('inbound_l', '').strip(),
-                    data.get('inbound_w', '').strip(),
-                    data.get('inbound_h', '').strip(),
-                    data.get('inbound_weight', '').strip(),
-                    data.get('inbound_charges', '').strip(),
-                    data.get('outbound_date', '').strip(),
-                    data.get('customer', '').strip(),
-                    data.get('customer_po', '').strip(),
-                    data.get('rms_invoice', '').strip(),
-                    data.get('ship_to', '').strip(),
+                    field('vendor'),
+                    field('promise_date'),
+                    field('inbound_notes'),
+                    field('vendor_contact'),
+                    field('received_date'),
+                    field('inbound_carrier'),
+                    field('inbound_tracking'),
+                    field('inbound_l'),
+                    field('inbound_w'),
+                    field('inbound_h'),
+                    field('inbound_weight'),
+                    field('inbound_charges'),
+                    field('outbound_date'),
+                    field('customer'),
+                    field('customer_po'),
+                    field('rms_invoice'),
+                    field('ship_to'),
                     line_num,
                     str(item.get('hs_code') or data.get('hs_code') or '').strip(),
-                    data.get('shipped_date', '').strip(),
-                    data.get('invoice_status', '').strip(),
-                    data.get('outbound_l', '').strip(),
-                    data.get('outbound_w', '').strip(),
-                    data.get('outbound_h', '').strip(),
-                    data.get('outbound_weight', '').strip(),
-                    data.get('outbound_carrier', '').strip(),
-                    data.get('outbound_tracking', '').strip(),
-                    data.get('crating_charges', '').strip(),
-                    data.get('shipping_charges', '').strip(),
-                    data.get('customer_contact', '').strip(),
-                    data.get('outbound_notes', '').strip(),
+                    field('shipped_date'),
+                    field('invoice_status'),
+                    field('outbound_l'),
+                    field('outbound_w'),
+                    field('outbound_h'),
+                    field('outbound_weight'),
+                    field('outbound_carrier'),
+                    field('outbound_tracking'),
+                    field('crating_charges'),
+                    field('shipping_charges'),
+                    field('customer_contact'),
+                    field('outbound_notes'),
                 ]
                 
                 for col_idx, val in enumerate(row_data, 1):
@@ -1008,9 +1084,9 @@ def save_order():
             return jsonify({'error': 'Unsupported file format for saving.'}), 400
             
         # Sync saved customer, address, and contact to customers_data.json
-        save_cust = (data.get('customer') or '').strip()
-        save_addr = (data.get('ship_to') or '').strip()
-        save_contact = (data.get('customer_contact') or '').strip()
+        save_cust = str(data.get('customer') or '').strip()
+        save_addr = str(data.get('ship_to') or '').strip()
+        save_contact = str(data.get('customer_contact') or '').strip()
         if save_cust:
             try:
                 cust_map = init_or_load_customers_data()
@@ -1051,8 +1127,8 @@ def generate_documents():
         return jsonify({'error': 'No data provided'}), 400
         
     try:
-        po_num = data.get('customer_po', 'UNKNOWN_PO').strip()
-        rms_po = data.get('rms_po', 'UNKNOWN_RMS').strip()
+        po_num = str(data.get('customer_po') or 'UNKNOWN_PO').strip()
+        rms_po = str(data.get('rms_po') or 'UNKNOWN_RMS').strip()
         
         # Clean filenames (replace slashes and spaces)
         clean_po = "".join(c for c in po_num if c.isalnum() or c in '-_')
@@ -1341,7 +1417,7 @@ def update_excel_records(file_path, sheet_name, header_row_idx, updates):
         # Verify row_hash if provided
         row_hash = update.get('row_hash')
         if row_hash:
-            current_rec = get_excel_row_record(sheet, row_id, boxes_idx, photo_idx, report_idx)
+            current_rec = get_excel_row_record(sheet, row_id, boxes_idx, photo_idx, report_idx, header_row_idx)
             current_hash = calculate_record_hash(current_rec)
             if current_hash != row_hash:
                 raise Exception(f"Row {row_id} has been modified by another user. Please refresh page and re-apply changes.")
@@ -1443,6 +1519,19 @@ def update_excel_records(file_path, sheet_name, header_row_idx, updates):
     wb.close()
 
 
+def excel_file_url(local_path):
+    """Build a file:// URL for an Excel HYPERLINK formula, per platform."""
+    abs_path = os.path.abspath(local_path)
+    if os.name == 'nt':
+        return "file:///" + abs_path.replace('/', '\\')
+    return "file://" + abs_path
+
+
+def excel_quote(text):
+    """Escape a string for embedding inside an Excel formula literal."""
+    return str(text).replace('"', '""')
+
+
 @app.route('/api/upload-photo', methods=['POST'])
 def upload_photo():
     if 'file' not in request.files:
@@ -1517,6 +1606,14 @@ def update_records():
         return jsonify({'error': f"Failed to update records: {str(e)}"}), 500
 
 
+def html_escape(value):
+    """Escape a value for safe interpolation into an HTML email body."""
+    import html as _html
+    if value is None:
+        return ""
+    return _html.escape(str(value), quote=True)
+
+
 @app.route('/api/send-email', methods=['POST'])
 def send_email_route():
     data = request.json
@@ -1556,11 +1653,11 @@ def send_email_route():
             item_rows_html += f"""
             <tr style="background-color: {bg_color}; color: #1f2937;">
               <td style="padding: 10px; text-align: center; border: 1px solid #e2e8f0; font-weight: bold;">{idx}</td>
-              <td style="padding: 10px; border: 1px solid #e2e8f0;">{part_no}</td>
-              <td style="padding: 10px; border: 1px solid #e2e8f0;">{prod_name}</td>
-              <td style="padding: 10px; border: 1px solid #e2e8f0;">{desc}</td>
-              <td style="padding: 10px; text-align: center; border: 1px solid #e2e8f0; font-weight: bold;">{qty}</td>
-              <td style="padding: 10px; border: 1px solid #e2e8f0;">{mfr}</td>
+              <td style="padding: 10px; border: 1px solid #e2e8f0;">{html_escape(part_no)}</td>
+              <td style="padding: 10px; border: 1px solid #e2e8f0;">{html_escape(prod_name)}</td>
+              <td style="padding: 10px; border: 1px solid #e2e8f0;">{html_escape(desc)}</td>
+              <td style="padding: 10px; text-align: center; border: 1px solid #e2e8f0; font-weight: bold;">{html_escape(qty)}</td>
+              <td style="padding: 10px; border: 1px solid #e2e8f0;">{html_escape(mfr)}</td>
             </tr>
             """
             item_text_lines.append(f"{idx}. Part No: {part_no} | Product: {prod_name} | Desc: {desc} | QTY: {qty} | MFR: {mfr}")
@@ -1593,25 +1690,25 @@ def send_email_route():
       <h2 style="margin: 0; font-size: 20px; font-weight: 600; letter-spacing: 0.5px;">Order Acknowledgement</h2>
     </div>
     <div style="padding: 30px;">
-      <p style="font-size: 15px; line-height: 1.5; margin: 0 0 16px 0;">Dear {customer_name},</p>
+      <p style="font-size: 15px; line-height: 1.5; margin: 0 0 16px 0;">Dear {html_escape(customer_name)},</p>
       <p style="font-size: 15px; line-height: 1.5; margin: 0 0 20px 0;">Thank you for your order! We have received your request and processed the order with the following details:</p>
       
       <table style="width: 100%; border-collapse: collapse; margin-bottom: 25px; background-color: #f9fafb; border-radius: 6px; overflow: hidden;">
         <tr>
           <td style="padding: 10px 16px; font-weight: 600; color: #4b5563; border-bottom: 1px solid #eef2f6; width: 35%;">Customer Name</td>
-          <td style="padding: 10px 16px; color: #1f2937; border-bottom: 1px solid #eef2f6;">{customer_name}</td>
+          <td style="padding: 10px 16px; color: #1f2937; border-bottom: 1px solid #eef2f6;">{html_escape(customer_name)}</td>
         </tr>
         <tr>
           <td style="padding: 10px 16px; font-weight: 600; color: #4b5563; border-bottom: 1px solid #eef2f6;">Customer P.O. #</td>
-          <td style="padding: 10px 16px; color: #1f2937; border-bottom: 1px solid #eef2f6; font-weight: bold;">{customer_po}</td>
+          <td style="padding: 10px 16px; color: #1f2937; border-bottom: 1px solid #eef2f6; font-weight: bold;">{html_escape(customer_po)}</td>
         </tr>
         <tr>
           <td style="padding: 10px 16px; font-weight: 600; color: #4b5563; border-bottom: 1px solid #eef2f6;">HS Code</td>
-          <td style="padding: 10px 16px; color: #1f2937; border-bottom: 1px solid #eef2f6;">{hs_code}</td>
+          <td style="padding: 10px 16px; color: #1f2937; border-bottom: 1px solid #eef2f6;">{html_escape(hs_code)}</td>
         </tr>
         <tr>
           <td style="padding: 10px 16px; font-weight: 600; color: #4b5563;">Received Date</td>
-          <td style="padding: 10px 16px; color: #1f2937;">{received_date}</td>
+          <td style="padding: 10px 16px; color: #1f2937;">{html_escape(received_date)}</td>
         </tr>
       </table>
 
@@ -1643,8 +1740,10 @@ def send_email_route():
 </body>
 </html>"""
 
-        api_key = os.environ.get('MAILGUN_API_KEY', "a17cfc3e0583860e02fa41d4d666630a-9889a0ac-8a080308").strip()
-        domain = os.environ.get('MAILGUN_DOMAIN', "mail.devakash.in").strip()
+        api_key = os.environ.get('MAILGUN_API_KEY', '').strip()
+        domain = os.environ.get('MAILGUN_DOMAIN', '').strip()
+        if not api_key or not domain:
+            return jsonify({'error': 'Email is not configured. Set MAILGUN_API_KEY and MAILGUN_DOMAIN in the .env file.'}), 500
         url = f"https://api.mailgun.net/v3/{domain}/messages"
         
         import base64
@@ -1744,37 +1843,37 @@ def send_email_route():
       <h2 style="margin: 0; font-size: 20px; font-weight: 600; letter-spacing: 0.5px;">Shipment Notification</h2>
     </div>
     <div style="padding: 30px;">
-      <p style="font-size: 15px; line-height: 1.5; margin: 0 0 16px 0;">Dear {customer_name},</p>
+      <p style="font-size: 15px; line-height: 1.5; margin: 0 0 16px 0;">Dear {html_escape(customer_name)},</p>
       <p style="font-size: 15px; line-height: 1.5; margin: 0 0 24px 0;">This is a shipment notification for your order. Please find the shipping and order metadata below:</p>
       
       <table style="width: 100%; border-collapse: collapse; margin-top: 15px; margin-bottom: 25px;">
         <tr style="background-color: #ffffff;">
           <td style="padding: 12px 16px; text-align: left; border-bottom: 1px solid #eef2f6; font-weight: 600; color: #4b5563; width: 45%; font-size: 14px;">Customer P.O.</td>
-          <td style="padding: 12px 16px; text-align: left; border-bottom: 1px solid #eef2f6; color: #1f2937; font-size: 14px;">{customer_po}</td>
+          <td style="padding: 12px 16px; text-align: left; border-bottom: 1px solid #eef2f6; color: #1f2937; font-size: 14px;">{html_escape(customer_po)}</td>
         </tr>
         <tr style="background-color: #f9fafb;">
           <td style="padding: 12px 16px; text-align: left; border-bottom: 1px solid #eef2f6; font-weight: 600; color: #4b5563; width: 45%; font-size: 14px;">Shipping Date</td>
-          <td style="padding: 12px 16px; text-align: left; border-bottom: 1px solid #eef2f6; color: #1f2937; font-size: 14px;">{shipped_date}</td>
+          <td style="padding: 12px 16px; text-align: left; border-bottom: 1px solid #eef2f6; color: #1f2937; font-size: 14px;">{html_escape(shipped_date)}</td>
         </tr>
         <tr style="background-color: #ffffff;">
           <td style="padding: 12px 16px; text-align: left; border-bottom: 1px solid #eef2f6; font-weight: 600; color: #4b5563; width: 45%; font-size: 14px;">Order Date</td>
-          <td style="padding: 12px 16px; text-align: left; border-bottom: 1px solid #eef2f6; color: #1f2937; font-size: 14px;">{order_date}</td>
+          <td style="padding: 12px 16px; text-align: left; border-bottom: 1px solid #eef2f6; color: #1f2937; font-size: 14px;">{html_escape(order_date)}</td>
         </tr>
         <tr style="background-color: #f9fafb;">
           <td style="padding: 12px 16px; text-align: left; border-bottom: 1px solid #eef2f6; font-weight: 600; color: #4b5563; width: 45%; font-size: 14px;">Weight (Lbs.)</td>
-          <td style="padding: 12px 16px; text-align: left; border-bottom: 1px solid #eef2f6; color: #1f2937; font-size: 14px;">{weight}</td>
+          <td style="padding: 12px 16px; text-align: left; border-bottom: 1px solid #eef2f6; color: #1f2937; font-size: 14px;">{html_escape(weight)}</td>
         </tr>
         <tr style="background-color: #ffffff;">
           <td style="padding: 12px 16px; text-align: left; border-bottom: 1px solid #eef2f6; font-weight: 600; color: #4b5563; width: 45%; font-size: 14px;">LxWxH (Inches)</td>
-          <td style="padding: 12px 16px; text-align: left; border-bottom: 1px solid #eef2f6; color: #1f2937; font-size: 14px;">{dimensions}</td>
+          <td style="padding: 12px 16px; text-align: left; border-bottom: 1px solid #eef2f6; color: #1f2937; font-size: 14px;">{html_escape(dimensions)}</td>
         </tr>
         <tr style="background-color: #f9fafb;">
           <td style="padding: 12px 16px; text-align: left; border-bottom: 1px solid #eef2f6; font-weight: 600; color: #4b5563; width: 45%; font-size: 14px;">Carrier</td>
-          <td style="padding: 12px 16px; text-align: left; border-bottom: 1px solid #eef2f6; color: #1f2937; font-size: 14px;">{carrier}</td>
+          <td style="padding: 12px 16px; text-align: left; border-bottom: 1px solid #eef2f6; color: #1f2937; font-size: 14px;">{html_escape(carrier)}</td>
         </tr>
         <tr style="background-color: #ffffff;">
           <td style="padding: 12px 16px; text-align: left; border-bottom: 1px solid #eef2f6; font-weight: 600; color: #4b5563; width: 45%; font-size: 14px;">Tracking / Pro #</td>
-          <td style="padding: 12px 16px; text-align: left; border-bottom: 1px solid #eef2f6; color: #1f2937; font-size: 14px; font-weight: bold;">{tracking}</td>
+          <td style="padding: 12px 16px; text-align: left; border-bottom: 1px solid #eef2f6; color: #1f2937; font-size: 14px; font-weight: bold;">{html_escape(tracking)}</td>
         </tr>
       </table>
       
@@ -1788,8 +1887,10 @@ def send_email_route():
 </body>
 </html>"""
 
-    api_key = os.environ.get('MAILGUN_API_KEY', "a17cfc3e0583860e02fa41d4d666630a-9889a0ac-8a080308").strip()
-    domain = os.environ.get('MAILGUN_DOMAIN', "mail.devakash.in").strip()
+    api_key = os.environ.get('MAILGUN_API_KEY', '').strip()
+    domain = os.environ.get('MAILGUN_DOMAIN', '').strip()
+    if not api_key or not domain:
+        return jsonify({'error': 'Email is not configured. Set MAILGUN_API_KEY and MAILGUN_DOMAIN in the .env file.'}), 500
     url = f"https://api.mailgun.net/v3/{domain}/messages"
     
     import base64
@@ -1860,31 +1961,15 @@ def send_email_route():
         return jsonify({'error': f"Failed to send email: {err_msg}"}), 500
 
 
-def load_dotenv():
-    env_path = os.path.join(BASE_DIR, '.env')
-    if os.path.exists(env_path):
-        try:
-            with open(env_path, 'r', encoding='utf-8') as f:
-                for line in f:
-                    line = line.strip()
-                    if not line or line.startswith('#'):
-                        continue
-                    if '=' in line:
-                        key, val = line.split('=', 1)
-                        os.environ[key.strip()] = val.strip()
-        except Exception as e:
-            print(f"Error loading env file: {e}")
-
-load_dotenv()
-
-
 def fetch_from_scanner_api(endpoint, method='GET', payload=None):
     import urllib.request
     import json
     import os
     
     scanner_url = os.environ.get('SCANNER_APP_URL', 'https://rms-scanner.vercel.app')
-    token = os.environ.get('SHARED_API_TOKEN', 'd4b8e21a-7b3e-4d56-bc98-fa39e6a39281')
+    token = os.environ.get('SHARED_API_TOKEN', '')
+    if not token:
+        return {'success': False, 'error': 'SHARED_API_TOKEN is not set. Add it to the .env file.'}
     
     url = f"{scanner_url.rstrip('/')}{endpoint}"
     req = urllib.request.Request(url, method=method)
@@ -1897,10 +1982,11 @@ def fetch_from_scanner_api(endpoint, method='GET', payload=None):
         
     try:
         import ssl
+        # Certificates are verified: this request carries a bearer token over
+        # the public internet, so an unauthenticated TLS channel would let a
+        # man-in-the-middle read it.
         ctx = ssl.create_default_context()
-        ctx.check_hostname = False
-        ctx.verify_mode = ssl.CERT_NONE
-        
+
         with urllib.request.urlopen(req, data=data_bytes, timeout=10, context=ctx) as response:
             res_data = response.read().decode('utf-8')
             return json.loads(res_data)
@@ -1935,7 +2021,7 @@ def link_shipping_images():
         return jsonify({'error': 'Missing required parameters'}), 400
         
     image_ids = data['image_ids']
-    folder_path = data['folder_path'].strip()
+    folder_path = str(data.get('folder_path') or '').strip()
     row_id = data.get('row_id')
     customer_po = data.get('customer_po', '').strip() or "capture"
     rms_po = data.get('rms_po', '').strip()
@@ -1997,14 +2083,13 @@ def link_shipping_images():
                 print(f"Warning: Failed to delete linked captures from scanner app: {del_res.get('error')}")
                 
         # Construct and write Excel hyperlink formulas
-        if saved_file_paths and row_id and os.path.exists(CURRENT_DB_PATH):
+        if saved_file_paths and row_id and CURRENT_DB_PATH and os.path.exists(CURRENT_DB_PATH):
             formulas = []
             label_prefix = f"{customer_po}_{rms_po}" if rms_po else customer_po
             for i, fp in enumerate(saved_file_paths):
-                win_path = os.path.normpath(fp).replace('/', '\\')
-                file_url = f"file:///{win_path}"
+                file_url = excel_file_url(fp)
                 friendly_name = f"{label_prefix}.jpg" if len(saved_file_paths) == 1 else f"{label_prefix}_{i + 1}.jpg"
-                formulas.append(f'HYPERLINK("{file_url}", "{friendly_name}")')
+                formulas.append(f'HYPERLINK("{excel_quote(file_url)}", "{excel_quote(friendly_name)}")')
                 
             wb = openpyxl.load_workbook(CURRENT_DB_PATH)
             sheet = wb[CURRENT_SHEET] if CURRENT_SHEET in wb.sheetnames else wb.active
@@ -2050,7 +2135,7 @@ def link_receiving_documents():
         return jsonify({'error': 'Missing required parameters'}), 400
         
     document_ids = data['document_ids']
-    folder_path = data['folder_path'].strip()
+    folder_path = str(data.get('folder_path') or '').strip()
     row_id = data.get('row_id')
     customer_po = data.get('customer_po', '').strip() or "document"
     rms_po = data.get('rms_po', '').strip()
@@ -2112,14 +2197,13 @@ def link_receiving_documents():
                 print(f"Warning: Failed to delete linked documents from scanner app: {del_res.get('error')}")
                 
         # Construct and write Excel hyperlink formulas to current selected Excel spreadsheet (CURRENT_DB_PATH / CURRENT_SHEET)
-        if saved_file_paths and row_id and os.path.exists(CURRENT_DB_PATH):
+        if saved_file_paths and row_id and CURRENT_DB_PATH and os.path.exists(CURRENT_DB_PATH):
             formulas = []
             label_prefix = f"{customer_po}_{rms_po}" if rms_po else customer_po
             for i, fp in enumerate(saved_file_paths):
-                win_path = os.path.normpath(fp).replace('/', '\\')
-                file_url = f"file:///{win_path}"
+                file_url = excel_file_url(fp)
                 friendly_name = f"{label_prefix}.pdf" if len(saved_file_paths) == 1 else f"{label_prefix}_{i + 1}.pdf"
-                formulas.append(f'HYPERLINK("{file_url}", "{friendly_name}")')
+                formulas.append(f'HYPERLINK("{excel_quote(file_url)}", "{excel_quote(friendly_name)}")')
                 
             wb = openpyxl.load_workbook(CURRENT_DB_PATH)
             sheet = wb[CURRENT_SHEET] if CURRENT_SHEET in wb.sheetnames else wb.active
@@ -2149,21 +2233,43 @@ def link_receiving_documents():
 
 @app.route('/api/browse-directory', methods=['POST'])
 def browse_directory():
+    # Native dialogs per platform. tkinter cannot be used here: it must own the
+    # process main thread, and this runs on a Flask worker thread (which throws
+    # on macOS).
+    import platform
+    import subprocess
+
+    system_os = platform.system()
+    directory = None
+
     try:
-        import tkinter as tk
-        from tkinter import filedialog
-        
-        root = tk.Tk()
-        root.withdraw()
-        root.attributes('-topmost', True)
-        
-        directory = filedialog.askdirectory(title="Select Shipping Captures Base Directory")
-        root.destroy()
-        
+        if system_os == 'Darwin':
+            script = 'POSIX path of (choose folder with prompt "Select Shipping Captures Base Directory")'
+            proc = subprocess.run(['osascript', '-e', script], capture_output=True, text=True)
+            if proc.returncode == 0:
+                directory = proc.stdout.strip()
+        elif system_os == 'Windows':
+            ps_script = (
+                "[System.Reflection.Assembly]::LoadWithPartialName('System.Windows.Forms') | Out-Null;"
+                "$dialog = New-Object System.Windows.Forms.FolderBrowserDialog;"
+                "$dialog.Description = 'Select Shipping Captures Base Directory';"
+                "$res = $dialog.ShowDialog();"
+                "if ($res -eq 'OK') { Write-Output $dialog.SelectedPath }"
+            )
+            proc = subprocess.run(
+                ['powershell', '-NoProfile', '-Command', ps_script],
+                capture_output=True,
+                text=True,
+                creationflags=0x08000000  # CREATE_NO_WINDOW
+            )
+            if proc.returncode == 0:
+                directory = proc.stdout.strip()
+        else:
+            return jsonify({'error': 'Directory browsing is not supported on this platform. Type the folder path instead.'}), 400
+
         if directory:
             return jsonify({'success': True, 'directory': directory})
-        else:
-            return jsonify({'success': False, 'message': 'No directory selected'})
+        return jsonify({'success': False, 'message': 'No directory selected'})
     except Exception as e:
         print(f"Error opening directory dialog: {e}")
         return jsonify({'error': f"Could not open directory browser: {str(e)}"}), 500
@@ -2239,12 +2345,7 @@ def open_file():
         
     try:
         # Open file using OS default application
-        if sys.platform == 'darwin':
-            os.system(f'open "{filepath}"')
-        elif sys.platform == 'win32':
-            os.startfile(filepath)
-        else:
-            os.system(f'xdg-open "{filepath}"')
+        open_path_with_os(filepath)
         return jsonify({'success': True})
     except Exception as e:
         return jsonify({'error': str(e)}), 500
@@ -2253,15 +2354,25 @@ def open_file():
 @app.route('/api/open-outputs-folder')
 def open_outputs_folder():
     try:
-        if sys.platform == 'darwin':
-            os.system(f'open "{OUTPUTS_DIR}"')
-        elif sys.platform == 'win32':
-            os.startfile(OUTPUTS_DIR)
-        else:
-            os.system(f'xdg-open "{OUTPUTS_DIR}"')
+        open_path_with_os(OUTPUTS_DIR)
         return jsonify({'success': True})
     except Exception as e:
         return jsonify({'error': str(e)}), 500
+
+
+def open_path_with_os(target_path):
+    """Open a file or folder with the OS default handler.
+
+    Uses an argument list (never a shell string) so that paths containing
+    quotes or shell metacharacters cannot be interpreted as commands.
+    """
+    import subprocess
+    if sys.platform == 'darwin':
+        subprocess.run(['open', '--', target_path], check=False)
+    elif sys.platform == 'win32':
+        os.startfile(target_path)  # noqa: S606 - Windows-only, no shell involved
+    else:
+        subprocess.run(['xdg-open', target_path], check=False)
 
 
 def open_browser():

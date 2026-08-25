@@ -1,3 +1,19 @@
+// --- HTML escaping helpers -------------------------------------------------
+// Record fields routinely contain characters that are significant in HTML
+// (e.g. part descriptions such as '1" SOLENOID VALVE'). Interpolating those
+// straight into an attribute silently truncates the value, which then gets
+// written back to the spreadsheet on save. Always escape before interpolating.
+function escapeHtml(value) {
+    if (value === null || value === undefined) return '';
+    return String(value)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+const escapeAttr = escapeHtml;
+
 // Intercept all fetch requests to handle 401 Unauthorized
 const originalFetch = window.fetch;
 window.fetch = function(...args) {
@@ -131,16 +147,16 @@ function renderBoxInputsUI(mode, numBoxes, defaultWeights, defaultLVals, default
                 tr.innerHTML = `
                     <td style="padding: 6px 12px; text-align: center; font-weight: 600; color: var(--accent-primary);">#${i + 1}</td>
                     <td style="padding: 6px 12px;">
-                        <input type="text" class="box-weight-input" style="width: 100%; margin: 0;" placeholder="e.g. 2 LBS" value="${weights[i] || ''}">
+                        <input type="text" class="box-weight-input" style="width: 100%; margin: 0;" placeholder="e.g. 2 LBS" value="${escapeAttr(weights[i] || '')}">
                     </td>
                     <td style="padding: 6px 8px;">
-                        <input type="text" class="box-l-input" style="width: 100%; margin: 0; text-align: center;" placeholder="L" value="${lVals[i] || ''}">
+                        <input type="text" class="box-l-input" style="width: 100%; margin: 0; text-align: center;" placeholder="L" value="${escapeAttr(lVals[i] || '')}">
                     </td>
                     <td style="padding: 6px 8px;">
-                        <input type="text" class="box-w-input" style="width: 100%; margin: 0; text-align: center;" placeholder="W" value="${wVals[i] || ''}">
+                        <input type="text" class="box-w-input" style="width: 100%; margin: 0; text-align: center;" placeholder="W" value="${escapeAttr(wVals[i] || '')}">
                     </td>
                     <td style="padding: 6px 8px;">
-                        <input type="text" class="box-h-input" style="width: 100%; margin: 0; text-align: center;" placeholder="H" value="${hVals[i] || ''}">
+                        <input type="text" class="box-h-input" style="width: 100%; margin: 0; text-align: center;" placeholder="H" value="${escapeAttr(hVals[i] || '')}">
                     </td>
                 `;
                 tbody.appendChild(tr);
@@ -387,6 +403,7 @@ const inputOrderDate = document.getElementById('order_date');
 const inputWeight = document.getElementById('weight');
 const inputOutboundL = document.getElementById('outbound_l');
 const inputOutboundW = document.getElementById('outbound_w');
+const inputOutboundH = document.getElementById('outbound_h');
 const inputCarrier = document.getElementById('outbound_carrier');
 const inputCarrierOther = document.getElementById('outbound_carrier_other');
 
@@ -673,7 +690,7 @@ window.addEventListener('DOMContentLoaded', () => {
     // Sync global line number with the first item's line number
     if (inputLineNum) {
         inputLineNum.addEventListener('input', () => {
-            const firstItemCard = document.querySelector('.item-edit-card');
+            const firstItemCard = document.querySelector('#items-container .item-edit-card');
             if (firstItemCard) {
                 const firstLineInput = firstItemCard.querySelector('.item-line-num');
                 if (firstLineInput) {
@@ -1171,16 +1188,18 @@ function renderTable() {
         const { statusClass, statusLabel } = getShippingInvoiceStatus(rec, trackingInputVal);
         
         // Truncate desc for table
-        const shortDesc = rec.part_received.length > 35 ? rec.part_received.substring(0, 35) + '...' : rec.part_received;
+        const partReceivedText = rec.part_received || '';
+        const shortDesc = partReceivedText.length > 35 ? partReceivedText.substring(0, 35) + '...' : partReceivedText;
         
-        const rmsDisplay = isChild ? `↳ ${rec.rms_po || 'N/A'}` : `<strong>${rec.rms_po || 'N/A'}</strong>`;
+        const rmsPoText = escapeHtml(rec.rms_po || 'N/A');
+        const rmsDisplay = isChild ? `↳ ${rmsPoText}` : `<strong>${rmsPoText}</strong>`;
         
         tr.innerHTML = `
             <td>${rmsDisplay}</td>
-            <td>${rec.customer || 'N/A'}</td>
-            <td>${rec.customer_po || 'N/A'}</td>
-            <td title="${rec.part_received}">${shortDesc}</td>
-            <td>${rec.outbound_date || rec.inbound_date || 'N/A'}</td>
+            <td>${escapeHtml(rec.customer || 'N/A')}</td>
+            <td>${escapeHtml(rec.customer_po || 'N/A')}</td>
+            <td title="${escapeAttr(rec.part_received)}">${escapeHtml(shortDesc)}</td>
+            <td>${escapeHtml(rec.outbound_date || rec.inbound_date || 'N/A')}</td>
             <td><span class="status-badge ${statusClass}">${statusLabel}</span></td>
         `;
         
@@ -1347,51 +1366,51 @@ function selectRow(record, trElement) {
             card.innerHTML = `
                 <div class="item-card-header">
                     <h4>Line #${index + 1} — RMS P.O: ${item.rms_po || 'N/A'}</h4>
-                    <input type="hidden" class="item-rms-po" value="${item.rms_po || ''}">
-                    <input type="hidden" class="item-row-id" value="${item.row_id || ''}">
+                    <input type="hidden" class="item-rms-po" value="${escapeAttr(item.rms_po || '')}">
+                    <input type="hidden" class="item-row-id" value="${escapeAttr(item.row_id || '')}">
                 </div>
                 <div class="form-grid">
                     <div class="form-group">
                         <label>Line Number</label>
-                        <input type="text" class="item-line-num input-readonly" value="${index + 1}" readonly>
+                        <input type="text" class="item-line-num input-readonly" value="${escapeAttr(index + 1)}" readonly>
                     </div>
                     <div class="form-group">
                         <label>Part Number</label>
-                        <input type="text" class="item-part-num input-readonly" value="${parsed.partNum}" readonly>
+                        <input type="text" class="item-part-num input-readonly" value="${escapeAttr(parsed.partNum)}" readonly>
                     </div>
                     <div class="form-group span-2">
                         <label>Description</label>
-                        <input type="text" class="item-part-desc input-readonly" value="${parsed.desc}" readonly>
+                        <input type="text" class="item-part-desc input-readonly" value="${escapeAttr(parsed.desc)}" readonly>
                     </div>
                 </div>
                 <div class="accounting-inputs-section" style="margin-top: 14px; padding-top: 12px; border-top: 1px dashed var(--card-border);">
                     <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-bottom: 12px;">
                         <div class="form-group">
                             <label>Invoice Date</label>
-                            <input type="text" class="item-invoice-date" placeholder="MM/DD/YYYY" value="${invDate}">
+                            <input type="text" class="item-invoice-date" placeholder="MM/DD/YYYY" value="${escapeAttr(invDate)}">
                         </div>
                         <div class="form-group">
                             <label>Invoice Number</label>
-                            <input type="text" class="item-invoice-number" placeholder="Invoice #" value="${invNum}">
+                            <input type="text" class="item-invoice-number" placeholder="Invoice #" value="${escapeAttr(invNum)}">
                         </div>
                     </div>
                     <div style="font-weight: 600; font-size: 0.8rem; color: var(--text-secondary); margin-bottom: 8px;">Payment Details</div>
                     <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 14px;">
                         <div class="form-group">
                             <label>Payment Type</label>
-                            <input type="text" class="item-payment-type" placeholder="e.g. Full / Partial" value="${payType}">
+                            <input type="text" class="item-payment-type" placeholder="e.g. Full / Partial" value="${escapeAttr(payType)}">
                         </div>
                         <div class="form-group">
                             <label>Payment Reference</label>
-                            <input type="text" class="item-payment-reference" placeholder="e.g. Check # / Ref #" value="${payRef}">
+                            <input type="text" class="item-payment-reference" placeholder="e.g. Check # / Ref #" value="${escapeAttr(payRef)}">
                         </div>
                         <div class="form-group">
                             <label>Payment Date</label>
-                            <input type="text" class="item-payment-date" placeholder="MM/DD/YYYY" value="${payDate}">
+                            <input type="text" class="item-payment-date" placeholder="MM/DD/YYYY" value="${escapeAttr(payDate)}">
                         </div>
                         <div class="form-group">
                             <label>Payment Mode</label>
-                            <input type="text" class="item-payment-mode" placeholder="e.g. Wire / Check / ACH" value="${payMode}">
+                            <input type="text" class="item-payment-mode" placeholder="e.g. Wire / Check / ACH" value="${escapeAttr(payMode)}">
                         </div>
                     </div>
                 </div>
@@ -1423,28 +1442,28 @@ function selectRow(record, trElement) {
         card.innerHTML = `
             <div class="item-card-header">
                 <h4>Line #${index + 1} — RMS P.O: ${item.rms_po || 'N/A'}</h4>
-                <input type="hidden" class="item-rms-po" value="${item.rms_po || ''}">
+                <input type="hidden" class="item-rms-po" value="${escapeAttr(item.rms_po || '')}">
             </div>
             <div class="form-grid">
                 <div class="form-group span-2">
                     <label>Item Description</label>
-                    <input type="text" class="item-part-received input-readonly" value="${item.part_received || ''}" readonly>
+                    <input type="text" class="item-part-received input-readonly" value="${escapeAttr(item.part_received || '')}" readonly>
                 </div>
                 <div class="form-group">
                     <label>Line Number</label>
-                    <input type="text" class="item-line-num" value="${index + 1}">
+                    <input type="text" class="item-line-num" value="${escapeAttr(index + 1)}">
                 </div>
                 <div class="form-group">
                     <label>Part Number</label>
-                    <input type="text" class="item-part-num" value="${parsed.partNum}">
+                    <input type="text" class="item-part-num" value="${escapeAttr(parsed.partNum)}">
                 </div>
                 <div class="form-group span-2">
                     <label>Description</label>
-                    <input type="text" class="item-part-desc" value="${parsed.desc}">
+                    <input type="text" class="item-part-desc" value="${escapeAttr(parsed.desc)}">
                 </div>
                 <div class="form-group">
                     <label>Quantity Received</label>
-                    <input type="number" class="item-qty" min="0" value="${parsed.qty}">
+                    <input type="number" class="item-qty" min="0" value="${escapeAttr(parsed.qty)}">
                 </div>
                 <div class="form-group">
                     <label>Backordered Qty</label>
@@ -1452,7 +1471,7 @@ function selectRow(record, trElement) {
                 </div>
                 <div class="form-group">
                     <label>HS Code</label>
-                    <input type="text" class="item-hs-code" value="${item.hs_code || defaultHs}">
+                    <input type="text" class="item-hs-code" value="${escapeAttr(item.hs_code || defaultHs)}">
                 </div>
                 <div class="form-group">
                     <label>Invoice Amount ($)</label>
@@ -1708,13 +1727,19 @@ function selectRow(record, trElement) {
     document.getElementById('editor-card').scrollIntoView({ behavior: 'smooth' });
 }
 
+// Reads a dimension input safely: a missing element must not abort document
+// generation the way a bare `.value` reference did.
+function dimValue(el) {
+    return el && el.value ? el.value.trim() : '';
+}
+
 // Handle Form Submission: Dispatch data to backend API
 function handleFormSubmit(e) {
     e.preventDefault();
     if (!selectedRecord) return;
     
     // Verify item acceptance
-    const checkboxes = document.querySelectorAll('.item-accepted-checkbox');
+    const checkboxes = document.querySelectorAll('#items-container .item-accepted-checkbox');
     let allAccepted = true;
     checkboxes.forEach(cb => {
         if (!cb.checked) {
@@ -1747,19 +1772,23 @@ function handleFormSubmit(e) {
     
     // Read all items from the dynamic cards
     const items = [];
-    const cards = document.querySelectorAll('.item-edit-card');
+    const cards = document.querySelectorAll('#items-container .item-edit-card');
     cards.forEach(card => {
+        const fieldVal = (sel, fallback = '') => {
+            const el = card.querySelector(sel);
+            return el ? el.value : fallback;
+        };
         items.push({
-            rms_po: card.querySelector('.item-rms-po').value,
-            line_num: card.querySelector('.item-line-num').value,
-            part_received: card.querySelector('.item-part-received').value,
-            part_num: card.querySelector('.item-part-num').value,
-            part_desc: card.querySelector('.item-part-desc').value,
-            description: card.querySelector('.item-part-desc').value, // compatibility
-            qty: card.querySelector('.item-qty').value,
-            backordered: card.querySelector('.item-backordered').value,
-            hs_code: card.querySelector('.item-hs-code').value,
-            amount: card.querySelector('.item-amount').value
+            rms_po: fieldVal('.item-rms-po'),
+            line_num: fieldVal('.item-line-num'),
+            part_received: fieldVal('.item-part-received'),
+            part_num: fieldVal('.item-part-num'),
+            part_desc: fieldVal('.item-part-desc'),
+            description: fieldVal('.item-part-desc'), // compatibility
+            qty: fieldVal('.item-qty', '0'),
+            backordered: fieldVal('.item-backordered', '0'),
+            hs_code: fieldVal('.item-hs-code'),
+            amount: fieldVal('.item-amount', '0.00')
         });
     });
     
@@ -1780,7 +1809,7 @@ function handleFormSubmit(e) {
         date: inputShippedDate.value,
         order_date: inputOrderDate.value,
         weight: inputWeight.value,
-        size: `${inputOutboundL.value.trim()}x${inputOutboundW.value.trim()}x${inputOutboundH.value.trim()}`,
+        size: `${dimValue(inputOutboundL)}x${dimValue(inputOutboundW)}x${dimValue(inputOutboundH)}`,
         sold_to_address: txtSoldTo.value,
         ship_to_address: txtShipTo.value,
         free_replacement_note: inputFreeReplacement.value,
@@ -1916,7 +1945,7 @@ function handleSaveShippingChanges(e) {
         groupRecords = records.filter(r => (r.customer_po || '').trim() === po);
     }
 
-    const cards = document.querySelectorAll('.item-edit-card');
+    const cards = document.querySelectorAll('#items-container .item-edit-card');
     if (cards.length === 0) {
         saveBtn.disabled = false;
         saveBtn.innerHTML = originalText;
@@ -1940,11 +1969,15 @@ function handleSaveShippingChanges(e) {
         const rec = groupRecords[index];
         if (!rec) return;
 
-        const lineNumVal = card.querySelector('.item-line-num').value.trim();
-        const partNumVal = card.querySelector('.item-part-num').value.trim();
-        const descVal = card.querySelector('.item-part-desc').value.trim();
-        const qtyVal = card.querySelector('.item-qty').value.trim();
-        const hsCodeVal = card.querySelector('.item-hs-code').value.trim();
+        const readField = (sel) => {
+            const el = card.querySelector(sel);
+            return el ? el.value.trim() : '';
+        };
+        const lineNumVal = readField('.item-line-num');
+        const partNumVal = readField('.item-part-num');
+        const descVal = readField('.item-part-desc');
+        const qtyVal = readField('.item-qty');
+        const hsCodeVal = readField('.item-hs-code');
 
         // Reconstruct part_received
         const partReceivedVal = `QTY ${qtyVal} PN ${partNumVal} ${descVal}`;
@@ -2028,14 +2061,20 @@ function handleSendEmail(e) {
     const carrierVal = getEffectiveCarrierValue();
     const outboundTrackingVal = inputOutboundTracking ? inputOutboundTracking.value.trim() : '';
     
-    const cards = document.querySelectorAll('.item-edit-card');
+    const cards = document.querySelectorAll('#items-container .item-edit-card');
     let partReceivedVal = selectedRecord.part_received;
     if (cards.length > 0) {
         const lines = [];
         cards.forEach(card => {
-            const qtyVal = card.querySelector('.item-qty').value.trim();
-            const partNumVal = card.querySelector('.item-part-num').value.trim();
-            const descVal = card.querySelector('.item-part-desc').value.trim();
+            // Accounting-role cards omit some of these inputs; read defensively
+            // so a missing field cannot throw and abort the whole send.
+            const qtyEl = card.querySelector('.item-qty');
+            const partNumEl = card.querySelector('.item-part-num');
+            const descEl = card.querySelector('.item-part-desc');
+            if (!qtyEl && !partNumEl && !descEl) return;
+            const qtyVal = qtyEl ? qtyEl.value.trim() : '';
+            const partNumVal = partNumEl ? partNumEl.value.trim() : '';
+            const descVal = descEl ? descEl.value.trim() : '';
             lines.push(`QTY ${qtyVal} PN ${partNumVal} ${descVal}`);
         });
         partReceivedVal = lines.join('\n');
@@ -2271,7 +2310,7 @@ function loadGeneratedFiles(record = null) {
                     <div class="doc-info">
                         <span class="doc-icon">${icon}</span>
                         <div>
-                            <div class="doc-name" title="${file.name}">${file.name}</div>
+                            <div class="doc-name" title="${escapeAttr(file.name)}">${file.name}</div>
                             <div class="doc-size">${sizeKB} KB</div>
                         </div>
                     </div>
@@ -2599,14 +2638,14 @@ function renderOeItemRow(lineNum, data = {}) {
     
     tr.innerHTML = `
         <td class="item-line-num" style="text-align: center; font-weight: 600; color: var(--primary-color);">${lineNum}</td>
-        <td><input type="text" class="item-part-no" value="${data.part_no || ''}" placeholder="—"></td>
-        <td><input type="text" class="item-product-name" value="${data.product_name || ''}" placeholder="—"></td>
-        <td><input type="text" class="item-desc" value="${data.desc || ''}" placeholder="—"></td>
-        <td><input type="number" class="item-qty" value="${data.qty || '1'}" min="1" style="text-align: center;"></td>
-        <td class="oe-hs-code-col ${isJords ? '' : 'hidden'}"><input type="text" class="item-hs-code" value="${hsValue}" placeholder="HS Code"></td>
-        <td><input type="text" class="item-manufacturer" value="${data.manufacturer || ''}" placeholder="Manufacturer"></td>
-        <td><input type="text" class="item-vendor" value="${data.vendor || ''}" placeholder="Vendor"></td>
-        <td><input type="text" class="item-notes" value="${data.notes || ''}" placeholder="—"></td>
+        <td><input type="text" class="item-part-no" value="${escapeAttr(data.part_no || '')}" placeholder="—"></td>
+        <td><input type="text" class="item-product-name" value="${escapeAttr(data.product_name || '')}" placeholder="—"></td>
+        <td><input type="text" class="item-desc" value="${escapeAttr(data.desc || '')}" placeholder="—"></td>
+        <td><input type="number" class="item-qty" value="${escapeAttr(data.qty || '1')}" min="1" style="text-align: center;"></td>
+        <td class="oe-hs-code-col ${isJords ? '' : 'hidden'}"><input type="text" class="item-hs-code" value="${escapeAttr(hsValue)}" placeholder="HS Code"></td>
+        <td><input type="text" class="item-manufacturer" value="${escapeAttr(data.manufacturer || '')}" placeholder="Manufacturer"></td>
+        <td><input type="text" class="item-vendor" value="${escapeAttr(data.vendor || '')}" placeholder="Vendor"></td>
+        <td><input type="text" class="item-notes" value="${escapeAttr(data.notes || '')}" placeholder="—"></td>
         <td style="text-align: center;">
             <button type="button" class="btn-remove-oe-item" title="Remove item" style="background: none; border: none; color: #ef4444; cursor: pointer; font-size: 16px; padding: 4px;">✕</button>
         </td>
@@ -3378,15 +3417,17 @@ function renderReceivingTable() {
         const recTrackingEl = document.getElementById('rec-tracking');
         const trackingInputVal = isSelected && recTrackingEl ? recTrackingEl.value : '';
         const { statusClass, statusLabel } = getReceivingInvoiceStatus(rec, trackingInputVal);
-        const shortDesc = rec.part_received.length > 35 ? rec.part_received.substring(0, 35) + '...' : rec.part_received;
-        const rmsDisplay = isChild ? `↳ ${rec.rms_po || 'N/A'}` : `<strong>${rec.rms_po || 'N/A'}</strong>`;
+        const partReceivedText = rec.part_received || '';
+        const shortDesc = partReceivedText.length > 35 ? partReceivedText.substring(0, 35) + '...' : partReceivedText;
+        const rmsPoText = escapeHtml(rec.rms_po || 'N/A');
+        const rmsDisplay = isChild ? `↳ ${rmsPoText}` : `<strong>${rmsPoText}</strong>`;
         
         tr.innerHTML = `
             <td>${rmsDisplay}</td>
-            <td>${rec.customer || 'N/A'}</td>
-            <td>${rec.customer_po || 'N/A'}</td>
-            <td title="${rec.part_received}">${shortDesc}</td>
-            <td>${rec.received_date || rec.inbound_date || 'N/A'}</td>
+            <td>${escapeHtml(rec.customer || 'N/A')}</td>
+            <td>${escapeHtml(rec.customer_po || 'N/A')}</td>
+            <td title="${escapeAttr(rec.part_received)}">${escapeHtml(shortDesc)}</td>
+            <td>${escapeHtml(rec.received_date || rec.inbound_date || 'N/A')}</td>
             <td><span class="status-badge ${statusClass}">${statusLabel}</span></td>
         `;
         
@@ -3551,7 +3592,7 @@ function handleReceiveAction() {
                 item.style.cssText = 'display: flex; align-items: center; justify-content: space-between; padding: 6px 10px; font-size: 12px; font-family: monospace; border-bottom: 1px dashed var(--card-border); background: var(--card-bg); border-radius: 6px; margin-top: 4px;';
                 const winPath = doc.path.replace('file:///', '');
                 item.innerHTML = `
-                    <a href="${doc.path}" target="_blank" style="color: var(--accent-primary); font-weight: 600; text-decoration: underline;" title="${winPath}">
+                    <a href="${escapeAttr(doc.path)}" target="_blank" style="color: var(--accent-primary); font-weight: 600; text-decoration: underline;" title="${escapeAttr(winPath)}">
                         📄 ${doc.name}
                     </a>
                 `;
@@ -3597,51 +3638,51 @@ function handleReceiveAction() {
                 card.innerHTML = `
                     <div class="item-card-header">
                         <h4>Line #${lineNumVal}</h4>
-                        <input type="hidden" class="rec-item-row-id" value="${item.row_id}">
-                        <input type="hidden" class="rec-item-rms-po" value="${item.rms_po || ''}">
+                        <input type="hidden" class="rec-item-row-id" value="${escapeAttr(item.row_id)}">
+                        <input type="hidden" class="rec-item-rms-po" value="${escapeAttr(item.rms_po || '')}">
                     </div>
                     <div class="form-grid">
                         <div class="form-group">
                             <label>Line Number</label>
-                            <input type="text" class="rec-item-line-num input-readonly" value="${lineNumVal}" readonly>
+                            <input type="text" class="rec-item-line-num input-readonly" value="${escapeAttr(lineNumVal)}" readonly>
                         </div>
                         <div class="form-group">
                             <label>Part Number</label>
-                            <input type="text" class="rec-item-part-num input-readonly" value="${item.part_num || parsed.partNum}" readonly>
+                            <input type="text" class="rec-item-part-num input-readonly" value="${escapeAttr(item.part_num || parsed.partNum)}" readonly>
                         </div>
                         <div class="form-group span-2">
                             <label>Description</label>
-                            <input type="text" class="rec-item-part-desc input-readonly" value="${item.part_desc || parsed.desc}" readonly>
+                            <input type="text" class="rec-item-part-desc input-readonly" value="${escapeAttr(item.part_desc || parsed.desc)}" readonly>
                         </div>
                     </div>
                     <div class="accounting-inputs-section" style="margin-top: 14px; padding-top: 12px; border-top: 1px dashed var(--card-border);">
                         <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-bottom: 12px;">
                             <div class="form-group">
                                 <label>Invoice Date</label>
-                                <input type="text" class="item-invoice-date" placeholder="MM/DD/YYYY" value="${invDate}">
+                                <input type="text" class="item-invoice-date" placeholder="MM/DD/YYYY" value="${escapeAttr(invDate)}">
                             </div>
                             <div class="form-group">
                                 <label>Invoice Number</label>
-                                <input type="text" class="item-invoice-number" placeholder="Invoice #" value="${invNum}">
+                                <input type="text" class="item-invoice-number" placeholder="Invoice #" value="${escapeAttr(invNum)}">
                             </div>
                         </div>
                         <div style="font-weight: 600; font-size: 0.8rem; color: var(--text-secondary); margin-bottom: 8px;">Payment Details</div>
                         <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 14px;">
                             <div class="form-group">
                                 <label>Payment Type</label>
-                                <input type="text" class="item-payment-type" placeholder="e.g. Full / Partial" value="${payType}">
+                                <input type="text" class="item-payment-type" placeholder="e.g. Full / Partial" value="${escapeAttr(payType)}">
                             </div>
                             <div class="form-group">
                                 <label>Payment Reference</label>
-                                <input type="text" class="item-payment-reference" placeholder="e.g. Check # / Ref #" value="${payRef}">
+                                <input type="text" class="item-payment-reference" placeholder="e.g. Check # / Ref #" value="${escapeAttr(payRef)}">
                             </div>
                             <div class="form-group">
                                 <label>Payment Date</label>
-                                <input type="text" class="item-payment-date" placeholder="MM/DD/YYYY" value="${payDate}">
+                                <input type="text" class="item-payment-date" placeholder="MM/DD/YYYY" value="${escapeAttr(payDate)}">
                             </div>
                             <div class="form-group">
                                 <label>Payment Mode</label>
-                                <input type="text" class="item-payment-mode" placeholder="e.g. Wire / Check / ACH" value="${payMode}">
+                                <input type="text" class="item-payment-mode" placeholder="e.g. Wire / Check / ACH" value="${escapeAttr(payMode)}">
                             </div>
                         </div>
                     </div>
@@ -3673,41 +3714,41 @@ function handleReceiveAction() {
             card.innerHTML = `
                 <div class="item-card-header">
                     <h4>Line #${lineNumVal}</h4>
-                    <input type="hidden" class="rec-item-row-id" value="${item.row_id}">
-                    <input type="hidden" class="rec-item-rms-po" value="${item.rms_po || ''}">
+                    <input type="hidden" class="rec-item-row-id" value="${escapeAttr(item.row_id)}">
+                    <input type="hidden" class="rec-item-rms-po" value="${escapeAttr(item.rms_po || '')}">
                 </div>
                 <div class="form-grid">
                     <div class="form-group span-2">
                         <label>Item Description</label>
-                        <input type="text" class="rec-item-part-received input-readonly" value="${item.part_received || ''}" readonly>
+                        <input type="text" class="rec-item-part-received input-readonly" value="${escapeAttr(item.part_received || '')}" readonly>
                     </div>
                     <div class="form-group">
                         <label>Line Number</label>
-                        <input type="text" class="rec-item-line-num" value="${lineNumVal}">
+                        <input type="text" class="rec-item-line-num" value="${escapeAttr(lineNumVal)}">
                     </div>
                     <div class="form-group">
                         <label>Part Number</label>
-                        <input type="text" class="rec-item-part-num" value="${item.part_num || parsed.partNum}">
+                        <input type="text" class="rec-item-part-num" value="${escapeAttr(item.part_num || parsed.partNum)}">
                     </div>
                     <div class="form-group span-2">
                         <label>Description</label>
-                        <input type="text" class="rec-item-part-desc" value="${item.part_desc || parsed.desc}">
+                        <input type="text" class="rec-item-part-desc" value="${escapeAttr(item.part_desc || parsed.desc)}">
                     </div>
                     <div class="form-group">
                         <label>Quantity Received</label>
-                        <input type="number" class="rec-item-qty" min="0" value="${item.qty || parsed.qty}">
+                        <input type="number" class="rec-item-qty" min="0" value="${escapeAttr(item.qty || parsed.qty)}">
                     </div>
                     <div class="form-group">
                         <label>Backordered Qty</label>
-                        <input type="number" class="rec-item-backordered" min="0" value="${item.backordered || '0'}">
+                        <input type="number" class="rec-item-backordered" min="0" value="${escapeAttr(item.backordered || '0')}">
                     </div>
                     <div class="form-group">
                         <label>HS Code</label>
-                        <input type="text" class="rec-item-hs-code" value="${item.hs_code || defaultHs}">
+                        <input type="text" class="rec-item-hs-code" value="${escapeAttr(item.hs_code || defaultHs)}">
                     </div>
                     <div class="form-group">
                         <label>Invoice Amount ($)</label>
-                        <input type="text" class="rec-item-amount" value="${item.amount || '120.00'}">
+                        <input type="text" class="rec-item-amount" value="${escapeAttr(item.amount || '120.00')}">
                     </div>
                 </div>
 
@@ -3742,7 +3783,7 @@ function handleReceiveAction() {
                     docItem.style.cssText = 'display: flex; align-items: center; justify-content: space-between; padding: 4px 8px; font-size: 12px; font-family: monospace; border-bottom: 1px dashed var(--card-border); background: var(--card-bg); border-radius: 4px;';
                     const winPath = doc.path.replace('file:///', '');
                     docItem.innerHTML = `
-                        <a href="${doc.path}" target="_blank" style="color: var(--accent-primary); font-weight: 600; text-decoration: underline;" title="${winPath}">
+                        <a href="${escapeAttr(doc.path)}" target="_blank" style="color: var(--accent-primary); font-weight: 600; text-decoration: underline;" title="${escapeAttr(winPath)}">
                             📄 ${doc.name}
                         </a>
                     `;
@@ -4110,7 +4151,7 @@ function loadCaptures() {
             
             card.innerHTML = `
                 <div class="capture-image-wrapper">
-                    <img src="${cap.image}" class="capture-image" alt="Capture">
+                    <img src="${escapeAttr(cap.image)}" class="capture-image" alt="Capture">
                 </div>
                 <div class="capture-details">
                     <span class="capture-meta-item user-badge">${cap.username || 'unknown'}</span>

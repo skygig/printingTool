@@ -134,3 +134,15 @@ Thumbs.db
 
 # Project-specific output directory
 Outputs/
+
+# Secrets — never commit these
+.env
+.env.*
+!.env.example
+.secret_key
+qr-scanner-app/.env.local
+
+# Local bug-fix backups
+.bugfix_backup/
+
+*.pdf

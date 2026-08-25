@@ -1,10 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server';
 import clientPromise from '@/lib/mongodb';
+import { getSessionUser } from '@/lib/auth';
 import { ObjectId } from 'mongodb';
 
-const SHARED_API_TOKEN = process.env.SHARED_API_TOKEN || 'd4b8e21a-7b3e-4d56-bc98-fa39e6a39281';
+const SHARED_API_TOKEN = process.env.SHARED_API_TOKEN;
 
 function isAuthorized(request: NextRequest): boolean {
+  // No configured token means no caller can be authorized, rather than
+  // everyone sharing a token that is checked into source control.
+  if (!SHARED_API_TOKEN) return false;
   const authHeader = request.headers.get('authorization');
   return authHeader === `Bearer ${SHARED_API_TOKEN}`;
 }
@@ -59,18 +63,27 @@ export async function POST(request: NextRequest) {
         const db = client.db(process.env.MONGODB_DB || 'scanner_db');
         const collection = db.collection('shipping_captures');
 
-        const objectIds = image_ids.map(id => new ObjectId(id));
-        await collection.deleteMany({ _id: { $in: objectIds } });
+        // Skip malformed ids instead of letting `new ObjectId()` throw and
+        // abort the whole batch with a 500.
+        const objectIds = image_ids
+          .filter((id): id is string => typeof id === 'string' && ObjectId.isValid(id))
+          .map(id => new ObjectId(id));
 
-        return NextResponse.json({ success: true, message: `Successfully deleted ${image_ids.length} images` });
+        if (objectIds.length === 0) {
+          return NextResponse.json({ error: 'No valid ids provided' }, { status: 400 });
+        }
+
+        const deleteResult = await collection.deleteMany({ _id: { $in: objectIds } });
+
+        return NextResponse.json({ success: true, message: `Successfully deleted ${deleteResult.deletedCount} images` });
       }
 
       return NextResponse.json({ error: 'Invalid proxy action' }, { status: 400 });
     }
 
     // Normal save capture (Scanner App UI)
-    const scanUser = request.cookies.get('scan_user')?.value;
-    if (scanUser !== 'raj@rmsint.net') {
+    const scanUser = await getSessionUser(request);
+    if (!scanUser) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
