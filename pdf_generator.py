@@ -528,15 +528,6 @@ def generate_commercial_invoice(output_path, data):
         alignment=2 # Right-aligned
     )
     
-    note_style = ParagraphStyle(
-        'CINote',
-        parent=styles['Normal'],
-        fontName='Times-Roman',
-        fontSize=8,
-        leading=10,
-        textColor=colors.HexColor("#000000")
-    )
-    
     decl_style = ParagraphStyle(
         'CIDeclaration',
         parent=styles['Normal'],
@@ -697,23 +688,9 @@ def generate_commercial_invoice(output_path, data):
             except ValueError:
                 pass
                 
-        # Build description cell flowables
+        # Description cell holds the part description only.
         desc_flowables = [Paragraph(para_text(part_desc), table_cell_style)]
-        
-        # Attach notes to the first item
-        if idx == 0:
-            notes = data.get('notes', [])
-            if notes:
-                desc_flowables.append(Spacer(1, 3))
-                desc_flowables.append(Paragraph("Note:", note_style))
-                for note in notes:
-                    desc_flowables.append(Paragraph(para_text(note), note_style))
-                    
-            free_repl = data.get('free_replacement_note', '')
-            if free_repl:
-                desc_flowables.append(Spacer(1, 3))
-                desc_flowables.append(Paragraph(para_text(free_repl), note_style))
-                
+
         item_row = [
             Paragraph(para_text(part_no), table_cell_style),
             desc_flowables,
