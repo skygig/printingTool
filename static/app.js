@@ -1558,51 +1558,7 @@ function selectRow(record, trElement) {
         itemsContainer.appendChild(card);
 
         // Render item captures list if available
-        const linkedList = card.querySelector('.item-linked-images-list');
-        if (linkedList && item.captures && item.captures.length > 0) {
-            item.captures.forEach(img => {
-                const imgItem = document.createElement('div');
-                imgItem.style.display = 'flex';
-                imgItem.style.alignItems = 'center';
-                imgItem.style.justifyContent = 'space-between';
-                imgItem.style.padding = '4px 8px';
-                imgItem.style.background = 'rgba(255, 255, 255, 0.05)';
-                imgItem.style.borderRadius = '4px';
-                imgItem.style.fontSize = '12px';
-                
-                const nameSpan = document.createElement('span');
-                nameSpan.textContent = `📷 ${img.name}`;
-                nameSpan.style.cursor = 'pointer';
-                nameSpan.style.textDecoration = 'underline';
-                nameSpan.style.flexGrow = '1';
-                nameSpan.style.marginRight = '8px';
-                nameSpan.style.whiteSpace = 'nowrap';
-                nameSpan.style.overflow = 'hidden';
-                nameSpan.style.textOverflow = 'ellipsis';
-                nameSpan.addEventListener('click', () => {
-                    openFileLocally(img.path);
-                });
-                
-                const openBtn = document.createElement('button');
-                openBtn.type = 'button';
-                openBtn.textContent = 'Open';
-                openBtn.style.padding = '2px 6px';
-                openBtn.style.fontSize = '10px';
-                openBtn.style.background = 'var(--primary-color)';
-                openBtn.style.border = 'none';
-                openBtn.style.borderRadius = '4px';
-                openBtn.style.color = '#fff';
-                openBtn.style.cursor = 'pointer';
-                openBtn.addEventListener('click', (e) => {
-                    e.stopPropagation();
-                    openFileLocally(img.path);
-                });
-                
-                imgItem.appendChild(nameSpan);
-                imgItem.appendChild(openBtn);
-                linkedList.appendChild(imgItem);
-            });
-        }
+        renderItemCardCaptures(card, item.captures);
 
         // Bind Capture Image button listener for this specific item record
         const btnCaptureItemImage = card.querySelector('.btn-capture-item-image');
@@ -1614,7 +1570,7 @@ function selectRow(record, trElement) {
 
         // Sync first item's line number with the global line number input
         const lineNumInput = card.querySelector('.item-line-num');
-        if (index === 0 && inputLineNum) {
+        if (index === 0 && inputLineNum && lineNumInput) {
             lineNumInput.addEventListener('input', () => {
                 inputLineNum.value = lineNumInput.value;
             });
@@ -2228,63 +2184,73 @@ function openFileLocally(filepath) {
         .catch(err => console.error("Error opening file:", err));
 }
 
+// --- Linked capture rendering ----------------------------------------------
+// Used both by the per-item card list and the record-level list, so a newly
+// linked image renders identically wherever it appears.
+
+function buildLinkedImageRow(img) {
+    const row = document.createElement('div');
+    row.style.display = 'flex';
+    row.style.alignItems = 'center';
+    row.style.justifyContent = 'space-between';
+    row.style.padding = '4px 8px';
+    row.style.background = 'rgba(255, 255, 255, 0.05)';
+    row.style.borderRadius = '4px';
+    row.style.fontSize = '12px';
+
+    const nameSpan = document.createElement('span');
+    nameSpan.textContent = `\u{1F4F7} ${img.name}`;
+    nameSpan.style.cursor = 'pointer';
+    nameSpan.style.textDecoration = 'underline';
+    nameSpan.style.flexGrow = '1';
+    nameSpan.style.marginRight = '8px';
+    nameSpan.style.whiteSpace = 'nowrap';
+    nameSpan.style.overflow = 'hidden';
+    nameSpan.style.textOverflow = 'ellipsis';
+    nameSpan.addEventListener('click', () => openFileLocally(img.path));
+
+    const openBtn = document.createElement('button');
+    openBtn.type = 'button';
+    openBtn.textContent = 'Open';
+    openBtn.style.padding = '2px 6px';
+    openBtn.style.fontSize = '10px';
+    openBtn.style.background = 'var(--primary-color)';
+    openBtn.style.border = 'none';
+    openBtn.style.borderRadius = '4px';
+    openBtn.style.color = '#fff';
+    openBtn.style.cursor = 'pointer';
+    openBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        openFileLocally(img.path);
+    });
+
+    row.appendChild(nameSpan);
+    row.appendChild(openBtn);
+    return row;
+}
+
+/** Fill one item card's linked-images list and show or hide its container. */
+function renderItemCardCaptures(card, captures) {
+    if (!card) return;
+    const list = card.querySelector('.item-linked-images-list');
+    const container = card.querySelector('.item-linked-images-container');
+    if (!list) return;
+    list.innerHTML = '';
+    (captures || []).forEach(img => list.appendChild(buildLinkedImageRow(img)));
+    if (container) {
+        container.classList.toggle('hidden', !(captures && captures.length > 0));
+    }
+}
+
 function renderLinkedImages(record) {
     const container = document.getElementById('linked-images-container');
     const list = document.getElementById('linked-images-list');
-    
     if (!container || !list) return;
-    
+
     list.innerHTML = '';
-    
-    if (record && record.captures && record.captures.length > 0) {
-        container.classList.remove('hidden');
-        record.captures.forEach(img => {
-            const item = document.createElement('div');
-            item.style.display = 'flex';
-            item.style.alignItems = 'center';
-            item.style.justifyContent = 'space-between';
-            item.style.padding = '4px 8px';
-            item.style.background = 'rgba(255, 255, 255, 0.05)';
-            item.style.borderRadius = '4px';
-            item.style.fontSize = '12px';
-            
-            // Name label (clickable to open)
-            const nameSpan = document.createElement('span');
-            nameSpan.textContent = `📷 ${img.name}`;
-            nameSpan.style.cursor = 'pointer';
-            nameSpan.style.textDecoration = 'underline';
-            nameSpan.style.flexGrow = '1';
-            nameSpan.style.marginRight = '8px';
-            nameSpan.style.whiteSpace = 'nowrap';
-            nameSpan.style.overflow = 'hidden';
-            nameSpan.style.textOverflow = 'ellipsis';
-            nameSpan.addEventListener('click', () => {
-                openFileLocally(img.path);
-            });
-            
-            // Open button
-            const openBtn = document.createElement('button');
-            openBtn.type = 'button';
-            openBtn.textContent = 'Open';
-            openBtn.style.padding = '2px 6px';
-            openBtn.style.fontSize = '10px';
-            openBtn.style.background = 'var(--primary-color)';
-            openBtn.style.border = 'none';
-            openBtn.style.borderRadius = '4px';
-            openBtn.style.color = '#fff';
-            openBtn.style.cursor = 'pointer';
-            openBtn.addEventListener('click', (e) => {
-                e.stopPropagation();
-                openFileLocally(img.path);
-            });
-            
-            item.appendChild(nameSpan);
-            item.appendChild(openBtn);
-            list.appendChild(item);
-        });
-    } else {
-        container.classList.add('hidden');
-    }
+    const captures = (record && record.captures) || [];
+    captures.forEach(img => list.appendChild(buildLinkedImageRow(img)));
+    container.classList.toggle('hidden', captures.length === 0);
 }
 
 // Fetch generated documents list and render matching files for selected record
@@ -3664,27 +3630,7 @@ function handleReceiveAction() {
     }
     
     // Render linked receiving documents
-    const docsContainer = document.getElementById('linked-receiving-documents-container');
-    if (docsContainer) {
-        docsContainer.innerHTML = '';
-        const docs = firstRec.receiving_documents || [];
-        if (docs.length > 0) {
-            docsContainer.classList.remove('hidden');
-            docs.forEach(doc => {
-                const item = document.createElement('div');
-                item.style.cssText = 'display: flex; align-items: center; justify-content: space-between; padding: 6px 10px; font-size: 12px; font-family: monospace; border-bottom: 1px dashed var(--card-border); background: var(--card-bg); border-radius: 6px; margin-top: 4px;';
-                const winPath = doc.path.replace('file:///', '');
-                item.innerHTML = `
-                    <a href="${escapeAttr(doc.path)}" target="_blank" style="color: var(--accent-primary); font-weight: 600; text-decoration: underline;" title="${escapeAttr(winPath)}">
-                        📄 ${doc.name}
-                    </a>
-                `;
-                docsContainer.appendChild(item);
-            });
-        } else {
-            docsContainer.classList.add('hidden');
-        }
-    }
+    renderReceivingDocuments(firstRec.receiving_documents);
 
     // Dynamically build and render receiving item cards for all items in the RMS PO group
     const recItemsContainer = document.getElementById('receiving-items-container');
@@ -3859,20 +3805,7 @@ function handleReceiveAction() {
             }
 
             // Render linked documents list if available for this item
-            const linkedDocsList = card.querySelector('.rec-item-linked-docs-list');
-            if (linkedDocsList && item.receiving_documents && item.receiving_documents.length > 0) {
-                item.receiving_documents.forEach(doc => {
-                    const docItem = document.createElement('div');
-                    docItem.style.cssText = 'display: flex; align-items: center; justify-content: space-between; padding: 4px 8px; font-size: 12px; font-family: monospace; border-bottom: 1px dashed var(--card-border); background: var(--card-bg); border-radius: 4px;';
-                    const winPath = doc.path.replace('file:///', '');
-                    docItem.innerHTML = `
-                        <a href="${escapeAttr(doc.path)}" target="_blank" style="color: var(--accent-primary); font-weight: 600; text-decoration: underline;" title="${escapeAttr(winPath)}">
-                            📄 ${doc.name}
-                        </a>
-                    `;
-                    linkedDocsList.appendChild(docItem);
-                });
-            }
+            renderItemCardDocuments(card, item.receiving_documents);
 
             recItemsContainer.appendChild(card);
         });
@@ -4326,6 +4259,48 @@ function handleBrowseCapturesFolder() {
     });
 }
 
+/**
+ * Merge freshly linked captures into the record we already hold and repaint
+ * just that item card, with no round trip to the server.
+ */
+function applyLinkedCaptures(rowId, newCaptures) {
+    if (!Array.isArray(newCaptures) || newCaptures.length === 0) return;
+
+    // Same object lives in records / filteredRecords / selectedRecord, so
+    // updating it once keeps every view consistent.
+    const targets = [];
+    const collect = (list) => {
+        if (!Array.isArray(list)) return;
+        list.forEach(r => {
+            if (r && String(r.row_id) === String(rowId) && !targets.includes(r)) targets.push(r);
+        });
+    };
+    collect(records);
+    collect(filteredRecords);
+    if (selectedRecord && String(selectedRecord.row_id) === String(rowId)
+        && !targets.includes(selectedRecord)) {
+        targets.push(selectedRecord);
+    }
+
+    targets.forEach(r => {
+        if (!Array.isArray(r.captures)) r.captures = [];
+        newCaptures.forEach(c => {
+            if (!r.captures.some(existing => existing.path === c.path)) r.captures.push(c);
+        });
+    });
+
+    const merged = targets.length > 0 ? targets[0].captures : newCaptures;
+
+    // Repaint the matching item card, and the record-level list if this is the
+    // selected record.
+    const card = document.querySelector(
+        `#items-container .item-edit-card[data-row-id="${CSS.escape(String(rowId))}"]`);
+    if (card) renderItemCardCaptures(card, merged);
+    if (selectedRecord && String(selectedRecord.row_id) === String(rowId)) {
+        renderLinkedImages(selectedRecord);
+    }
+}
+
 function linkImagesHandler() {
     const rec = currentCaptureItem || selectedRecord;
     if (!rec) return;
@@ -4364,7 +4339,10 @@ function linkImagesHandler() {
         if (data.success) {
             showToast("Linked Successfully", data.message, null, false);
             closeCapturesModalHandler();
-            loadDatabase();
+            // Show the new images straight away. The sheet has already been
+            // written; re-reading all 602 records just to display one filename
+            // is what used to make this feel like a refresh.
+            applyLinkedCaptures(data.row_id != null ? data.row_id : rec.row_id, data.captures);
         } else {
             showToast("Linking Error", data.error || "Failed to link images", null, true);
             if (btnLinkImages) {
@@ -4548,6 +4526,87 @@ function handleBrowseReceivingDocumentsFolder() {
     });
 }
 
+// --- Linked receiving-document rendering ------------------------------------
+// Mirrors the capture helpers above: one builder used by both the per-item card
+// list and the record-level list.
+
+function buildLinkedDocRow(doc, compact = false) {
+    const row = document.createElement('div');
+    row.style.cssText = compact
+        ? 'display: flex; align-items: center; justify-content: space-between; padding: 4px 8px; font-size: 12px; font-family: monospace; border-bottom: 1px dashed var(--card-border); background: var(--card-bg); border-radius: 4px;'
+        : 'display: flex; align-items: center; justify-content: space-between; padding: 6px 10px; font-size: 12px; font-family: monospace; border-bottom: 1px dashed var(--card-border); background: var(--card-bg); border-radius: 6px; margin-top: 4px;';
+    const plainPath = (doc.path || '').replace('file:///', '');
+    row.innerHTML = `
+        <a href="${escapeAttr(doc.path)}" target="_blank" style="color: var(--accent-primary); font-weight: 600; text-decoration: underline;" title="${escapeAttr(plainPath)}">
+            \u{1F4C4} ${escapeHtml(doc.name)}
+        </a>
+    `;
+    return row;
+}
+
+/** Fill one receiving item card's document list and show or hide its container. */
+function renderItemCardDocuments(card, documents) {
+    if (!card) return;
+    const list = card.querySelector('.rec-item-linked-docs-list');
+    const container = card.querySelector('.rec-item-linked-docs-container');
+    if (!list) return;
+    list.innerHTML = '';
+    (documents || []).forEach(doc => list.appendChild(buildLinkedDocRow(doc, true)));
+    if (container) {
+        container.classList.toggle('hidden', !(documents && documents.length > 0));
+    }
+}
+
+/** Fill the record-level receiving documents list. */
+function renderReceivingDocuments(documents) {
+    const container = document.getElementById('linked-receiving-documents-container');
+    if (!container) return;
+    container.innerHTML = '';
+    const docs = documents || [];
+    docs.forEach(doc => container.appendChild(buildLinkedDocRow(doc)));
+    container.classList.toggle('hidden', docs.length === 0);
+}
+
+/**
+ * Merge freshly linked documents into the record we already hold and repaint
+ * just that card, with no round trip to the server.
+ */
+function applyLinkedDocuments(rowId, newDocs) {
+    if (!Array.isArray(newDocs) || newDocs.length === 0) return;
+
+    const targets = [];
+    const collect = (list) => {
+        if (!Array.isArray(list)) return;
+        list.forEach(r => {
+            if (r && String(r.row_id) === String(rowId) && !targets.includes(r)) targets.push(r);
+        });
+    };
+    collect(records);
+    collect(filteredRecords);
+    collect(typeof activeReceivingRecords !== 'undefined' ? activeReceivingRecords : null);
+
+    targets.forEach(r => {
+        if (!Array.isArray(r.receiving_documents)) r.receiving_documents = [];
+        newDocs.forEach(d => {
+            if (!r.receiving_documents.some(existing => existing.path === d.path)) {
+                r.receiving_documents.push(d);
+            }
+        });
+    });
+
+    const merged = targets.length > 0 ? targets[0].receiving_documents : newDocs;
+
+    const card = document.querySelector(
+        `#receiving-items-container .rec-item-card[data-row-id="${CSS.escape(String(rowId))}"]`);
+    if (card) renderItemCardDocuments(card, merged);
+
+    // The record-level list shows the first record of the open group.
+    if (typeof activeReceivingRecords !== 'undefined' && activeReceivingRecords.length > 0
+        && String(activeReceivingRecords[0].row_id) === String(rowId)) {
+        renderReceivingDocuments(merged);
+    }
+}
+
 function linkReceivingDocumentsHandler() {
     const rec = currentReceivingItem || ((typeof activeReceivingRecords !== 'undefined' && activeReceivingRecords.length > 0) ? activeReceivingRecords[0] : null) || selectedRecord;
     if (!rec) return;
@@ -4589,7 +4648,9 @@ function linkReceivingDocumentsHandler() {
         if (data.success) {
             showToast("Linked Successfully", data.message, null, false);
             closeReceivingDocumentsModalHandler();
-            loadDatabase();
+            // Show the new documents straight away; the sheet has already been
+            // written, so there is nothing to re-read.
+            applyLinkedDocuments(data.row_id != null ? data.row_id : rec.row_id, data.documents);
         } else {
             showToast("Linking Error", data.error || "Failed to link documents", null, true);
             if (btnLink) {

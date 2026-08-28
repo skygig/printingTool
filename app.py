@@ -2125,14 +2125,22 @@ def link_shipping_images():
             if not del_res.get('success'):
                 print(f"Warning: Failed to delete linked captures from scanner app: {del_res.get('error')}")
                 
+        # Same {path, name} shape parse_captures() returns, so the client can drop
+        # these straight into the record it already has in memory.
+        label_prefix = f"{customer_po}_{rms_po}" if rms_po else customer_po
+        linked_captures = []
+        for i, fp in enumerate(saved_file_paths):
+            linked_captures.append({
+                'path': excel_file_url(fp),
+                'name': f"{label_prefix}.jpg" if len(saved_file_paths) == 1 else f"{label_prefix}_{i + 1}.jpg",
+            })
+
         # Construct and write Excel hyperlink formulas
         if saved_file_paths and row_id and CURRENT_DB_PATH and os.path.exists(CURRENT_DB_PATH):
-            formulas = []
-            label_prefix = f"{customer_po}_{rms_po}" if rms_po else customer_po
-            for i, fp in enumerate(saved_file_paths):
-                file_url = excel_file_url(fp)
-                friendly_name = f"{label_prefix}.jpg" if len(saved_file_paths) == 1 else f"{label_prefix}_{i + 1}.jpg"
-                formulas.append(f'HYPERLINK("{excel_quote(file_url)}", "{excel_quote(friendly_name)}")')
+            formulas = [
+                f'HYPERLINK("{excel_quote(c["path"])}", "{excel_quote(c["name"])}")'
+                for c in linked_captures
+            ]
                 
             wb = openpyxl.load_workbook(CURRENT_DB_PATH)
             sheet = wb[CURRENT_SHEET] if CURRENT_SHEET in wb.sheetnames else wb.active
@@ -2153,7 +2161,9 @@ def link_shipping_images():
             
         return jsonify({
             'success': True,
-            'message': f"Successfully linked {saved_count} images to shipping. Saved in {folder_path}."
+            'message': f"Successfully linked {saved_count} images to shipping. Saved in {folder_path}.",
+            'row_id': row_id,
+            'captures': linked_captures
         })
     except Exception as e:
         print(f"Error linking shipping images: {e}")
@@ -2239,14 +2249,22 @@ def link_receiving_documents():
             if not del_res.get('success'):
                 print(f"Warning: Failed to delete linked documents from scanner app: {del_res.get('error')}")
                 
+        # Same {path, name} shape parse_captures() returns, so the client can drop
+        # these straight into the record it already has in memory.
+        label_prefix = f"{customer_po}_{rms_po}" if rms_po else customer_po
+        linked_documents = []
+        for i, fp in enumerate(saved_file_paths):
+            linked_documents.append({
+                'path': excel_file_url(fp),
+                'name': f"{label_prefix}.pdf" if len(saved_file_paths) == 1 else f"{label_prefix}_{i + 1}.pdf",
+            })
+
         # Construct and write Excel hyperlink formulas to current selected Excel spreadsheet (CURRENT_DB_PATH / CURRENT_SHEET)
         if saved_file_paths and row_id and CURRENT_DB_PATH and os.path.exists(CURRENT_DB_PATH):
-            formulas = []
-            label_prefix = f"{customer_po}_{rms_po}" if rms_po else customer_po
-            for i, fp in enumerate(saved_file_paths):
-                file_url = excel_file_url(fp)
-                friendly_name = f"{label_prefix}.pdf" if len(saved_file_paths) == 1 else f"{label_prefix}_{i + 1}.pdf"
-                formulas.append(f'HYPERLINK("{excel_quote(file_url)}", "{excel_quote(friendly_name)}")')
+            formulas = [
+                f'HYPERLINK("{excel_quote(d["path"])}", "{excel_quote(d["name"])}")'
+                for d in linked_documents
+            ]
                 
             wb = openpyxl.load_workbook(CURRENT_DB_PATH)
             sheet = wb[CURRENT_SHEET] if CURRENT_SHEET in wb.sheetnames else wb.active
@@ -2267,7 +2285,9 @@ def link_receiving_documents():
             
         return jsonify({
             'success': True,
-            'message': f"Successfully linked {saved_count} document(s) to receiving. Saved in {folder_path}."
+            'message': f"Successfully linked {saved_count} document(s) to receiving. Saved in {folder_path}.",
+            'row_id': row_id,
+            'documents': linked_documents
         })
     except Exception as e:
         print(f"Error linking receiving documents: {e}")

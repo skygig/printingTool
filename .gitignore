@@ -143,6 +143,6 @@ Outputs/
 qr-scanner-app/.env.local
 
 # Local bug-fix backups
-.bugfix_backup/
+.bugfix_backup*/
 
 *.pdf
