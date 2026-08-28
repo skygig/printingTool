@@ -1,0 +1,2431 @@
+import os
+import sys
+import json
+import openpyxl
+import webbrowser
+from threading import Timer
+from flask import Flask, jsonify, request, send_from_directory, session
+from werkzeug.utils import secure_filename
+
+from docx_generator import generate_docx_labels
+from pdf_generator import generate_printing_slip, generate_commercial_invoice
+
+import pymongo
+from datetime import datetime
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+def load_dotenv():
+    env_path = os.path.join(BASE_DIR, '.env')
+    if os.path.exists(env_path):
+        try:
+            with open(env_path, 'r', encoding='utf-8') as f:
+                for line in f:
+                    line = line.strip()
+                    if not line or line.startswith('#'):
+                        continue
+                    if '=' in line:
+                        key, val = line.split('=', 1)
+                        os.environ[key.strip()] = val.strip()
+        except Exception as e:
+            print(f"Error loading env file: {e}")
+
+load_dotenv()
+
+app = Flask(__name__, static_folder='static', static_url_path='')
+def _resolve_secret_key():
+    """Session signing key.
+
+    A constant checked into source would let anyone forge a session cookie, so
+    the key comes from SECRET_KEY, or from a generated file kept beside the app
+    (gitignored) so sessions still survive a restart.
+    """
+    env_key = os.environ.get('SECRET_KEY', '').strip()
+    if env_key:
+        return env_key
+    key_path = os.path.join(BASE_DIR, '.secret_key')
+    try:
+        if os.path.exists(key_path):
+            with open(key_path, 'r', encoding='utf-8') as f:
+                stored = f.read().strip()
+            if stored:
+                return stored
+        generated = os.urandom(32).hex()
+        with open(key_path, 'w', encoding='utf-8') as f:
+            f.write(generated)
+        try:
+            os.chmod(key_path, 0o600)
+        except Exception:
+            pass
+        return generated
+    except Exception as e:
+        print(f"Could not persist session key ({e}); using an in-memory key.")
+        return os.urandom(32)
+
+
+app.secret_key = _resolve_secret_key()
+
+# Load MONGODB_URI from environment
+MONGODB_URI = os.environ.get('MONGODB_URI')
+
+MONGO_CLIENT = None
+
+def get_mongo_db():
+    global MONGO_CLIENT
+    if not MONGODB_URI:
+        return None
+    if MONGO_CLIENT is None:
+        try:
+            MONGO_CLIENT = pymongo.MongoClient(MONGODB_URI, serverSelectionTimeoutMS=2000)
+        except Exception as e:
+            print(f"MongoDB connection error: {e}")
+            return None
+    try:
+        return MONGO_CLIENT['scanner_db']
+    except Exception as e:
+        print(f"Error retrieving MongoDB scanner_db: {e}")
+        return None
+
+# User database configuration
+USERS = {
+    'raj': {'password': 'Plainfield1$', 'role': 'admin'},
+    'sales': {'password': 'Rms12361$', 'role': 'admin'},
+    'accounting': {'password': 'Acc12361$', 'role': 'employee'},
+    'warehouse': {'password': 'Rhea12361$', 'role': 'employee'}
+}
+
+# Global Database States (Thread-safe-ish for local single-user app)
+CURRENT_DB_NAME = None
+CURRENT_DB_PATH = None
+CURRENT_SHEET = None
+EXCEL_SHEETS = []
+CURRENT_HEADER_ROW = 1
+
+CONFIG_PATH = os.path.join(BASE_DIR, "db_config.json")
+
+def load_db_config():
+    global CURRENT_DB_NAME, CURRENT_DB_PATH, CURRENT_SHEET, EXCEL_SHEETS, CURRENT_HEADER_ROW
+    if os.path.exists(CONFIG_PATH):
+        try:
+            with open(CONFIG_PATH, 'r', encoding='utf-8') as f:
+                config = json.load(f)
+            
+            filename = config.get('filename')
+            if filename:
+                file_path = os.path.join(BASE_DIR, filename)
+                if os.path.exists(file_path):
+                    CURRENT_DB_NAME = filename
+                    CURRENT_DB_PATH = file_path
+                    CURRENT_SHEET = config.get('sheet_name')
+                    EXCEL_SHEETS = config.get('sheets', [])
+                    CURRENT_HEADER_ROW = config.get('header_row', 1)
+        except Exception as e:
+            print(f"Error loading db_config.json: {e}")
+            
+    # Default fallback if config load fails or config doesn't exist
+    if not CURRENT_DB_NAME or not CURRENT_DB_PATH or not os.path.exists(CURRENT_DB_PATH):
+        CURRENT_DB_NAME = "Warehouse_Tracking_sheet_1.xlsx"
+        CURRENT_DB_PATH = os.path.join(BASE_DIR, CURRENT_DB_NAME)
+        CURRENT_SHEET = "Main"
+        EXCEL_SHEETS = ["Main"]
+        CURRENT_HEADER_ROW = 1
+
+    # Dynamically discover all sheets in the Excel workbook if file exists
+    if CURRENT_DB_PATH and os.path.exists(CURRENT_DB_PATH):
+        ext = os.path.splitext(CURRENT_DB_PATH)[1].lower()
+        if ext in ['.xlsx', '.xls']:
+            try:
+                wb = openpyxl.load_workbook(CURRENT_DB_PATH, read_only=True)
+                actual_sheets = wb.sheetnames
+                wb.close()
+                if actual_sheets:
+                    EXCEL_SHEETS = actual_sheets
+                    if not CURRENT_SHEET or CURRENT_SHEET not in EXCEL_SHEETS:
+                        CURRENT_SHEET = EXCEL_SHEETS[0]
+            except Exception as e:
+                print(f"Error inspecting sheet names from {CURRENT_DB_PATH}: {e}")
+
+    save_db_config()
+    print(f"Loaded database configuration: {CURRENT_DB_NAME} (Sheet: {CURRENT_SHEET}, Header: {CURRENT_HEADER_ROW}, Sheets: {EXCEL_SHEETS})")
+
+
+def save_db_config():
+    try:
+        config = {
+            'filename': CURRENT_DB_NAME,
+            'sheet_name': CURRENT_SHEET,
+            'sheets': EXCEL_SHEETS,
+            'header_row': CURRENT_HEADER_ROW
+        }
+        with open(CONFIG_PATH, 'w', encoding='utf-8') as f:
+            json.dump(config, f, indent=4)
+        print(f"Saved database configuration to config file: {CURRENT_DB_NAME}")
+    except Exception as e:
+        print(f"Error saving db_config.json: {e}")
+
+# Load configuration on startup
+load_db_config()
+
+CUSTOMERS_DATA_FILE = os.path.join(BASE_DIR, "customers_data.json")
+
+TEMPLATE_DOCX_PATH = os.path.join(BASE_DIR, "GE Label - 42300276510.docx")
+OUTPUTS_DIR = os.path.join(BASE_DIR, "Outputs")
+
+# Ensure outputs directory exists
+os.makedirs(OUTPUTS_DIR, exist_ok=True)
+
+
+def calculate_record_hash(rec):
+    keys = [
+        'inbound_date', 'rms_po', 'part_received', 'vendor', 'promise_date',
+        'inbound_notes', 'vendor_contact', 'received_date', 'inbound_carrier', 'inbound_tracking',
+        'inbound_l', 'inbound_w', 'inbound_h', 'inbound_weight', 'inbound_charges',
+        'outbound_date', 'customer', 'customer_po', 'rms_invoice', 'ship_to',
+        'line_num', 'hs_code', 'shipped_date', 'invoice_status', 'outbound_l',
+        'outbound_w', 'outbound_h', 'outbound_weight', 'outbound_carrier', 'outbound_tracking',
+        'crating_charges', 'shipping_charges', 'customer_contact', 'outbound_notes',
+        'no_of_boxes', 'photo', 'report',
+        'payment_type', 'payment_reference', 'payment_date', 'payment_mode',
+        'vendor_po'
+    ]
+    content = "|".join(str(rec.get(k, "")).strip() for k in keys)
+    import hashlib
+    return hashlib.md5(content.encode('utf-8')).hexdigest()
+
+
+def parse_captures(val):
+    if not val:
+        return []
+    val_str = str(val).strip()
+    if not val_str:
+        return []
+        
+    import re
+    captures = []
+    
+    # If it is a HYPERLINK formula
+    if val_str.startswith('='):
+        matches = re.findall(r'HYPERLINK\(\s*["\']([^"\']+)["\']\s*,\s*["\']([^"\']+)["\']\s*\)', val_str, re.IGNORECASE)
+        for path, name in matches:
+            captures.append({
+                'path': path,
+                'name': name
+            })
+    else:
+        # If it's a comma-separated list of raw paths
+        parts = [p.strip() for p in val_str.split(',') if p.strip()]
+        for p in parts:
+            if p.startswith('file:///'):
+                path = p
+                name = os.path.basename(p.replace('file:///', ''))
+            else:
+                path = f"file:///{os.path.abspath(p)}" if not p.startswith('/') else f"file:///{p}"
+                name = os.path.basename(p)
+            captures.append({
+                'path': path,
+                'name': name
+            })
+    return captures
+
+
+def find_header_col(sheet, header_row_idx, needles):
+    """Return the 1-based column index whose header matches any needle, else -1."""
+    try:
+        max_col = sheet.max_column or 0
+    except Exception:
+        return -1
+    for c in range(1, max_col + 1):
+        val = sheet.cell(row=header_row_idx, column=c).value
+        h = str(val).strip().lower() if val is not None else ""
+        if not h:
+            continue
+        if any(n in h for n in needles):
+            return c
+    return -1
+
+
+def read_cell_text(sheet, row_idx, col_idx):
+    """Read one cell as the same normalized string parse_excel_database produces."""
+    if col_idx is None or col_idx < 1:
+        return ""
+    val = sheet.cell(row=row_idx, column=col_idx).value
+    if val is None:
+        return ""
+    if isinstance(val, float) and val.is_integer():
+        return str(int(val))
+    val_str = str(val)
+    if val_str.endswith(" 00:00:00"):
+        val_str = val_str[:-9]
+    return val_str.strip()
+
+
+def get_excel_row_record(sheet, row_idx, boxes_col_idx, photo_col_idx, report_col_idx, header_row_idx=1):
+    row = []
+    for c in range(1, 35):
+        val = sheet.cell(row=row_idx, column=c).value
+        if val is None:
+            row.append("")
+        elif isinstance(val, float) and val.is_integer():
+            row.append(str(int(val)))
+        else:
+            val_str = str(val)
+            if val_str.endswith(" 00:00:00"):
+                val_str = val_str[:-9]
+            row.append(val_str)
+            
+    if len(row) < 34:
+        row = row + [""] * (34 - len(row))
+        
+    no_of_boxes = ""
+    if boxes_col_idx != -1 and boxes_col_idx <= sheet.max_column:
+        val = sheet.cell(row=row_idx, column=boxes_col_idx).value
+        no_of_boxes = str(val).strip() if val is not None else ""
+        
+    photo = ""
+    if photo_col_idx != -1 and photo_col_idx <= sheet.max_column:
+        val = sheet.cell(row=row_idx, column=photo_col_idx).value
+        photo = str(val).strip() if val is not None else ""
+        
+    report = ""
+    if report_col_idx != -1 and report_col_idx <= sheet.max_column:
+        val = sheet.cell(row=row_idx, column=report_col_idx).value
+        report = str(val).strip() if val is not None else ""
+        
+    rec = {
+        'inbound_date': row[0].strip(),
+        'rms_po': row[1].strip(),
+        'part_received': row[2].strip(),
+        'vendor': row[3].strip(),
+        'promise_date': row[4].strip(),
+        'inbound_notes': row[5].strip(),
+        'vendor_contact': row[6].strip(),
+        'received_date': row[7].strip(),
+        'inbound_carrier': row[8].strip(),
+        'inbound_tracking': row[9].strip(),
+        'inbound_l': row[10].strip(),
+        'inbound_w': row[11].strip(),
+        'inbound_h': row[12].strip(),
+        'inbound_weight': row[13].strip(),
+        'inbound_charges': row[14].strip(),
+        'outbound_date': row[15].strip().replace(" 00:00:00", ""),
+        'customer': row[16].strip(),
+        'customer_po': row[17].strip(),
+        'rms_invoice': row[18].strip(),
+        'ship_to': row[19].strip(),
+        'line_num': row[20].strip(),
+        'hs_code': row[21].strip(),
+        'shipped_date': row[22].strip(),
+        'invoice_status': row[23].strip(),
+        'outbound_l': row[24].strip(),
+        'outbound_w': row[25].strip(),
+        'outbound_h': row[26].strip(),
+        'outbound_weight': row[27].strip(),
+        'outbound_carrier': row[28].strip(),
+        'outbound_tracking': row[29].strip(),
+        'crating_charges': row[30].strip(),
+        'shipping_charges': row[31].strip(),
+        'customer_contact': row[32].strip(),
+        'outbound_notes': row[33].strip(),
+        'no_of_boxes': no_of_boxes,
+        'photo': photo,
+        'report': report,
+    }
+
+    # Payment / invoice columns are part of the record hash, so they must be
+    # read here too or the hash will never match the one handed to the client.
+    for key, needles in (
+        ('payment_type', ("payment type", "payment_type", "pay type")),
+        ('payment_reference', ("payment reference", "payment_reference", "payment ref", "payment_ref", "pay ref")),
+        ('payment_date', ("payment date", "payment_date", "pay date")),
+        ('payment_mode', ("payment mode", "payment_mode", "pay mode")),
+        ('vendor_po', ("vendor p.o", "vendor po", "vendor_po")),
+    ):
+        col = find_header_col(sheet, header_row_idx, needles)
+        rec[key] = read_cell_text(sheet, row_idx, col) if col != -1 else ""
+
+    return rec
+
+
+def parse_excel_database(file_path, sheet_name=None, header_row=1):
+    """
+    Parses the warehouse tracking Excel sheet.
+    Maps columns by absolute index to match the CSV format.
+    """
+    records = []
+    if not os.path.exists(file_path):
+        print(f"Warning: Excel file not found at {file_path}")
+        return records
+        
+    wb = None
+    try:
+        wb = openpyxl.load_workbook(file_path, read_only=True, data_only=False)
+        if not sheet_name or sheet_name not in wb.sheetnames:
+            sheet = wb.active
+        else:
+            sheet = wb[sheet_name]
+            
+        row_iterator = sheet.iter_rows(values_only=True)
+        
+        # Ensure header_row is within valid bounds
+        h_idx = max(1, int(header_row))
+        
+        headers = None
+        for _ in range(h_idx):
+            try:
+                headers = next(row_iterator)
+            except StopIteration:
+                break
+                
+        if not headers:
+            return records
+            
+        headers_clean = [str(h).strip().lower() if h is not None else "" for h in headers]
+        boxes_idx = next((i for i, h in enumerate(headers_clean) if "boxes" in h or "no. of boxes" in h), -1)
+        photo_idx = next((i for i, h in enumerate(headers_clean) if "photo" in h), -1)
+        report_idx = next((i for i, h in enumerate(headers_clean) if "report" in h), -1)
+        captures_idx = next((i for i, h in enumerate(headers_clean) if "captures" in h), -1)
+        receiving_docs_idx = next((i for i, h in enumerate(headers_clean) if "receiving documents" in h or "receiving_documents" in h), -1)
+        inv_date_idx = next((i for i, h in enumerate(headers_clean) if "invoice date" in h or "invoice_date" in h or "inv date" in h), -1)
+        inv_num_idx = next((i for i, h in enumerate(headers_clean) if "invoice number" in h or "invoice_number" in h or "invoice #" in h or "inv #" in h), -1)
+        pay_type_idx = next((i for i, h in enumerate(headers_clean) if "payment type" in h or "payment_type" in h or "pay type" in h), -1)
+        pay_ref_idx = next((i for i, h in enumerate(headers_clean) if "payment reference" in h or "payment_reference" in h or "payment ref" in h or "payment_ref" in h or "pay ref" in h), -1)
+        pay_date_idx = next((i for i, h in enumerate(headers_clean) if "payment date" in h or "payment_date" in h or "pay date" in h), -1)
+        pay_mode_idx = next((i for i, h in enumerate(headers_clean) if "payment mode" in h or "payment_mode" in h or "pay mode" in h), -1)
+        vendor_po_idx = next((i for i, h in enumerate(headers_clean) if "vendor p.o" in h or "vendor po" in h or "vendor_po" in h), -1)
+        
+        consecutive_empty_count = 0
+        
+        # Iterate data rows starting after the header
+        for idx, row_cells in enumerate(row_iterator):
+            row = []
+            for val in row_cells:
+                if val is None:
+                    row.append("")
+                elif isinstance(val, float) and val.is_integer():
+                    # Format float representing integers as integers (e.g. 9141.0 -> "9141")
+                    row.append(str(int(val)))
+                else:
+                    # Convert cell value to clean string
+                    val_str = str(val)
+                    if val_str.endswith(" 00:00:00"):
+                        val_str = val_str[:-9]
+                    row.append(val_str)
+                    
+            if not row or all(cell.strip() == "" for cell in row):
+                consecutive_empty_count += 1
+                if consecutive_empty_count >= 100:
+                    break
+                continue
+                
+            consecutive_empty_count = 0  # Reset counter for non-empty row
+            
+            # Skip rows containing "cancelled" (case-insensitive)
+            if any("cancelled" in cell.lower() for cell in row):
+                continue
+                
+            max_len = max(34, boxes_idx + 1, photo_idx + 1, report_idx + 1, captures_idx + 1, receiving_docs_idx + 1, inv_date_idx + 1, inv_num_idx + 1, pay_type_idx + 1, pay_ref_idx + 1, pay_date_idx + 1, pay_mode_idx + 1, vendor_po_idx + 1)
+            if len(row) < max_len:
+                row = row + [""] * (max_len - len(row))
+                
+            record = {
+                'row_id': idx + h_idx + 1, # Line number in sheet (1-indexed, starts at header_row + 1)
+                'inbound_date': row[0].strip(),
+                'rms_po': row[1].strip(),
+                'part_received': row[2].strip(),
+                'vendor': row[3].strip(),
+                'promise_date': row[4].strip(),
+                'inbound_notes': row[5].strip(),
+                'vendor_contact': row[6].strip(),
+                'received_date': row[7].strip(),
+                'inbound_carrier': row[8].strip(),
+                'inbound_tracking': row[9].strip(),
+                'inbound_l': row[10].strip(),
+                'inbound_w': row[11].strip(),
+                'inbound_h': row[12].strip(),
+                'inbound_weight': row[13].strip(),
+                'inbound_charges': row[14].strip(),
+                'outbound_date': row[15].strip().replace(" 00:00:00", ""),
+                'customer': row[16].strip(),
+                'customer_po': row[17].strip(),
+                'rms_invoice': row[18].strip(),
+                'ship_to': row[19].strip(),
+                'line_num': row[20].strip(),
+                'hs_code': row[21].strip(),
+                'shipped_date': row[22].strip(),
+                'invoice_status': row[23].strip(),
+                'outbound_l': row[24].strip(),
+                'outbound_w': row[25].strip(),
+                'outbound_h': row[26].strip(),
+                'outbound_weight': row[27].strip(),
+                'outbound_carrier': row[28].strip(),
+                'outbound_tracking': row[29].strip(),
+                'crating_charges': row[30].strip(),
+                'shipping_charges': row[31].strip(),
+                'customer_contact': row[32].strip(),
+                'outbound_notes': row[33].strip(),
+                'no_of_boxes': row[boxes_idx].strip() if boxes_idx != -1 else "",
+                'photo': row[photo_idx].strip() if photo_idx != -1 else "",
+                'report': row[report_idx].strip() if report_idx != -1 else "",
+                'captures': parse_captures(row[captures_idx]) if captures_idx != -1 else [],
+                'receiving_documents': parse_captures(row[receiving_docs_idx]) if receiving_docs_idx != -1 else [],
+                'invoice_date': row[inv_date_idx].strip() if inv_date_idx != -1 and len(row) > inv_date_idx else "",
+                'invoice_number': row[inv_num_idx].strip() if inv_num_idx != -1 and len(row) > inv_num_idx else row[18].strip(),
+                'payment_type': row[pay_type_idx].strip() if pay_type_idx != -1 and len(row) > pay_type_idx else "",
+                'payment_reference': row[pay_ref_idx].strip() if pay_ref_idx != -1 and len(row) > pay_ref_idx else "",
+                'payment_date': row[pay_date_idx].strip() if pay_date_idx != -1 and len(row) > pay_date_idx else "",
+                'payment_mode': row[pay_mode_idx].strip() if pay_mode_idx != -1 and len(row) > pay_mode_idx else "",
+                'vendor_po': row[vendor_po_idx].strip() if vendor_po_idx != -1 and len(row) > vendor_po_idx else "",
+            }
+            record['row_hash'] = calculate_record_hash(record)
+            
+            if record['rms_po'] or record['customer_po'] or record['part_received']:
+                records.append(record)
+                
+    except Exception as e:
+        print(f"Error parsing Excel: {e}")
+    finally:
+        if wb:
+            wb.close()
+            
+    records.reverse()
+    return records
+
+
+def load_current_database():
+    """Loads records from the active database file."""
+    if not CURRENT_DB_PATH or not os.path.exists(CURRENT_DB_PATH):
+        print(f"Warning: Database path does not exist: {CURRENT_DB_PATH}")
+        return []
+        
+    ext = os.path.splitext(CURRENT_DB_PATH)[1].lower()
+    if ext in ['.xlsx', '.xls']:
+        return parse_excel_database(CURRENT_DB_PATH, CURRENT_SHEET, CURRENT_HEADER_ROW)
+    return []
+
+
+def init_or_load_customers_data(force_resync=False):
+    """
+    Loads customer data from MongoDB collection 'customers' (scanner_db).
+    Falls back to customers_data.json or Excel database parsing if MongoDB is unavailable.
+    Keeps MongoDB and customers_data.json in sync.
+    """
+    db = get_mongo_db()
+    data_map = {}
+
+    # 1. Try loading from MongoDB if available
+    if db is not None and not force_resync:
+        try:
+            collection = db['customers']
+            docs = list(collection.find({}))
+            if docs:
+                for doc in docs:
+                    cust_name = doc.get('customer') or doc.get('_id')
+                    if cust_name:
+                        data_map[cust_name] = {
+                            'addresses': doc.get('addresses', []),
+                            'contacts': doc.get('contacts', [])
+                        }
+                # Update local JSON file cache
+                try:
+                    with open(CUSTOMERS_DATA_FILE, 'w', encoding='utf-8') as f:
+                        json.dump(data_map, f, indent=4)
+                except Exception as ex_json:
+                    print(f"Error updating local customers_data.json cache: {ex_json}")
+                return data_map
+        except Exception as e:
+            print(f"Error fetching customers from MongoDB: {e}")
+
+    # 2. Try loading from local customers_data.json if file exists and not force_resync
+    if not force_resync and os.path.exists(CUSTOMERS_DATA_FILE):
+        try:
+            with open(CUSTOMERS_DATA_FILE, 'r', encoding='utf-8') as f:
+                data = json.load(f)
+                if isinstance(data, dict) and data:
+                    data_map = data
+        except Exception as e:
+            print(f"Error reading customers_data.json: {e}")
+
+    # 3. If data_map is still empty (or force_resync is True), extract from Excel database
+    if not data_map or force_resync:
+        if CURRENT_DB_PATH and os.path.exists(CURRENT_DB_PATH):
+            try:
+                records = parse_excel_database(CURRENT_DB_PATH, sheet_name=CURRENT_SHEET, header_row=CURRENT_HEADER_ROW)
+                for r in records:
+                    cust = (r.get('customer') or '').strip()
+                    addr = (r.get('ship_to') or '').strip()
+                    contact = (r.get('customer_contact') or '').strip()
+
+                    if not cust:
+                        continue
+
+                    if cust not in data_map:
+                        data_map[cust] = {
+                            'addresses': [],
+                            'contacts': []
+                        }
+
+                    if addr and addr not in data_map[cust]['addresses']:
+                        data_map[cust]['addresses'].append(addr)
+                    if contact and contact not in data_map[cust]['contacts']:
+                        data_map[cust]['contacts'].append(contact)
+            except Exception as e:
+                print(f"Error extracting customers from DB: {e}")
+
+    # Save to local customers_data.json file
+    try:
+        with open(CUSTOMERS_DATA_FILE, 'w', encoding='utf-8') as f:
+            json.dump(data_map, f, indent=4)
+        print(f"Saved customers data to {CUSTOMERS_DATA_FILE}")
+    except Exception as e:
+        print(f"Error writing customers_data.json: {e}")
+
+    # Sync to MongoDB collection 'customers' if connected
+    if db is not None and data_map:
+        try:
+            collection = db['customers']
+            for cust_name, details in data_map.items():
+                doc = {
+                    '_id': cust_name,
+                    'customer': cust_name,
+                    'addresses': details.get('addresses', []),
+                    'contacts': details.get('contacts', []),
+                    'updatedAt': datetime.utcnow()
+                }
+                collection.replace_one({'_id': cust_name}, doc, upsert=True)
+            print(f"Synced {len(data_map)} customers to MongoDB scanner_db.customers collection.")
+        except Exception as e:
+            print(f"Error syncing customers to MongoDB: {e}")
+
+    return data_map
+
+# Initialize/Load customers data on startup
+init_or_load_customers_data()
+
+
+@app.route('/api/login', methods=['POST'])
+def login():
+    data = request.json or {}
+    username = data.get('username')
+    password = data.get('password')
+    
+    if not username or not password:
+        return jsonify({'error': 'Username and password are required.'}), 400
+        
+    user = USERS.get(username)
+    if user and user['password'] == password:
+        session['username'] = username
+        session['role'] = user['role']
+        return jsonify({
+            'success': True,
+            'username': username,
+            'role': user['role']
+        })
+        
+    return jsonify({'error': 'Invalid username or password.'}), 401
+
+
+@app.route('/api/logout', methods=['POST', 'GET'])
+def logout():
+    session.clear()
+    return jsonify({'success': True})
+
+
+@app.route('/api/quick-login', methods=['POST'])
+def quick_login():
+    if os.environ.get('MODE', '').strip().upper() != 'BOSS':
+        return jsonify({'error': 'Quick login is only allowed in BOSS mode.'}), 403
+    
+    data = request.json or {}
+    username = data.get('username')
+    if not username or username not in USERS:
+        return jsonify({'error': 'Invalid username for quick login.'}), 400
+        
+    user = USERS[username]
+    session['username'] = username
+    session['role'] = user['role']
+    return jsonify({
+        'success': True,
+        'username': username,
+        'role': user['role']
+    })
+
+
+@app.route('/api/auth-status', methods=['GET'])
+def auth_status():
+    boss_mode = (os.environ.get('MODE', '').strip().upper() == 'BOSS')
+    if 'username' in session:
+        return jsonify({
+            'authenticated': True,
+            'username': session['username'],
+            'role': session.get('role', 'employee'),
+            'boss_mode': boss_mode
+        })
+    return jsonify({
+        'authenticated': False,
+        'boss_mode': boss_mode
+    })
+
+
+@app.before_request
+def check_auth():
+    if app.testing:
+        return
+        
+    # Exclude auth APIs
+    if request.path.startswith('/api/') and request.path not in ['/api/login', '/api/quick-login', '/api/logout', '/api/auth-status']:
+        username = session.get('username')
+        if not username:
+            return jsonify({'error': 'Unauthorized. Please log in.'}), 401
+            
+        # Role-based restriction:
+        # "admin: raj and sales, can access everything or all three section i.e. Shipping, Receiving and Order Entry"
+        # "employee: accounting and warehousing, can only access Shipping and Receiving section"
+        if request.path == '/api/save-order':
+            role = session.get('role')
+            if role != 'admin':
+                return jsonify({'error': 'Forbidden. Only administrators can access this section.'}), 403
+
+
+@app.route('/')
+def index():
+    return send_from_directory('static', 'index.html')
+
+
+@app.after_request
+def add_header(response):
+    """Disable caching for development"""
+    response.headers['Cache-Control'] = 'no-store, no-cache, must-revalidate, post-check=0, pre-check=0, max-age=0'
+    response.headers['Pragma'] = 'no-cache'
+    response.headers['Expires'] = '-1'
+    return response
+
+
+@app.route('/api/records')
+def get_records():
+    records = load_current_database()
+    return jsonify(records)
+
+
+@app.route('/api/db-status')
+def get_db_status():
+    global EXCEL_SHEETS, CURRENT_SHEET
+    if CURRENT_DB_PATH and os.path.exists(CURRENT_DB_PATH):
+        ext = os.path.splitext(CURRENT_DB_PATH)[1].lower()
+        if ext in ['.xlsx', '.xls']:
+            try:
+                wb = openpyxl.load_workbook(CURRENT_DB_PATH, read_only=True)
+                actual_sheets = wb.sheetnames
+                wb.close()
+                if actual_sheets:
+                    EXCEL_SHEETS = actual_sheets
+                    if not CURRENT_SHEET or CURRENT_SHEET not in EXCEL_SHEETS:
+                        CURRENT_SHEET = EXCEL_SHEETS[0]
+            except Exception:
+                pass
+    return jsonify({
+        'filename': CURRENT_DB_NAME,
+        'sheet_name': CURRENT_SHEET,
+        'sheets': EXCEL_SHEETS,
+        'header_row': CURRENT_HEADER_ROW
+    })
+
+
+@app.route('/api/pick-file', methods=['POST', 'GET'])
+def pick_file():
+    global CURRENT_DB_PATH, CURRENT_DB_NAME, CURRENT_SHEET, EXCEL_SHEETS, CURRENT_HEADER_ROW
+    import platform
+    import subprocess
+    
+    file_path = None
+    system_os = platform.system()
+    
+    if system_os == 'Darwin':
+        # macOS: Run AppleScript to open a native file dialog
+        script = 'POSIX path of (choose file of type {"xlsx", "xls", "org.openxmlformats.spreadsheetml.sheet", "com.microsoft.excel.xls"} with prompt "Select Excel Database File")'
+        try:
+            proc = subprocess.run(['osascript', '-e', script], capture_output=True, text=True)
+            if proc.returncode == 0:
+                file_path = proc.stdout.strip()
+        except Exception as e:
+            print(f"Error opening macOS dialog: {e}")
+            
+    elif system_os == 'Windows':
+        # Windows: Run PowerShell System.Windows.Forms dialog
+        ps_script = (
+            "[System.Reflection.Assembly]::LoadWithPartialName('System.Windows.Forms') | Out-Null;"
+            "$dialog = New-Object System.Windows.Forms.OpenFileDialog;"
+            "$dialog.Filter = 'Excel Files (*.xlsx; *.xls)|*.xlsx;*.xls';"
+            "$dialog.Title = 'Select Excel Database File';"
+            "$res = $dialog.ShowDialog();"
+            "if ($res -eq 'OK') { Write-Output $dialog.FileName }"
+        )
+        try:
+            proc = subprocess.run(
+                ['powershell', '-NoProfile', '-Command', ps_script],
+                capture_output=True,
+                text=True,
+                creationflags=0x08000000 # CREATE_NO_WINDOW
+            )
+            if proc.returncode == 0:
+                file_path = proc.stdout.strip()
+        except Exception as e:
+            print(f"Error opening Windows dialog: {e}")
+            
+    if not file_path:
+        return jsonify({'cancelled': True})
+        
+    if not os.path.exists(file_path):
+        return jsonify({'error': 'Selected file does not exist.'}), 400
+        
+    filename = os.path.basename(file_path)
+    ext = os.path.splitext(filename)[1].lower()
+    
+    if ext not in ['.xlsx', '.xls']:
+        return jsonify({'error': 'Only Excel files (.xlsx, .xls) are supported.'}), 400
+        
+    CURRENT_DB_NAME = filename
+    CURRENT_DB_PATH = file_path
+    CURRENT_SHEET = None
+    EXCEL_SHEETS = []
+    CURRENT_HEADER_ROW = 1
+    
+    try:
+        wb = openpyxl.load_workbook(file_path, read_only=True)
+        sheets = wb.sheetnames
+        wb.close()
+        
+        EXCEL_SHEETS = sheets
+        if len(sheets) > 0:
+            CURRENT_SHEET = sheets[0]
+            
+        save_db_config()
+        return jsonify({
+            'success': True,
+            'file_path': file_path,
+            'filename': filename,
+            'sheets': sheets,
+            'selected_sheet': CURRENT_SHEET,
+            'header_row': CURRENT_HEADER_ROW
+        })
+    except Exception as e:
+        return jsonify({'error': f"Failed to read Excel file: {str(e)}"}), 500
+
+
+@app.route('/api/upload-database', methods=['POST'])
+def upload_database():
+    global CURRENT_DB_PATH, CURRENT_DB_NAME, CURRENT_SHEET, EXCEL_SHEETS, CURRENT_HEADER_ROW
+    if 'file' not in request.files:
+        return jsonify({'error': 'No file part'}), 400
+        
+    file = request.files['file']
+    if file.filename == '':
+        return jsonify({'error': 'No selected file'}), 400
+        
+    if file:
+        filename = secure_filename(file.filename)
+        file_path = os.path.join(BASE_DIR, filename)
+        file.save(file_path)
+        
+        ext = os.path.splitext(filename)[1].lower()
+        
+        CURRENT_DB_NAME = filename
+        CURRENT_DB_PATH = file_path
+        CURRENT_SHEET = None
+        EXCEL_SHEETS = []
+        CURRENT_HEADER_ROW = 1
+        
+        if ext in ['.xlsx', '.xls']:
+            try:
+                wb = openpyxl.load_workbook(file_path, read_only=True)
+                sheets = wb.sheetnames
+                wb.close()
+                
+                EXCEL_SHEETS = sheets
+                if len(sheets) > 0:
+                    CURRENT_SHEET = sheets[0]
+                    records = parse_excel_database(file_path, CURRENT_SHEET, CURRENT_HEADER_ROW)
+                else:
+                    records = []
+                    
+                save_db_config()
+                return jsonify({
+                    'success': True,
+                    'type': 'excel',
+                    'filename': filename,
+                    'sheets': sheets,
+                    'selected_sheet': CURRENT_SHEET,
+                    'header_row': CURRENT_HEADER_ROW,
+                    'records': records
+                })
+            except Exception as e:
+                return jsonify({'error': f"Failed to read Excel workbook: {str(e)}"}), 500
+        else:
+            return jsonify({'error': 'Unsupported file format. Please upload Excel (.xlsx, .xls) files.'}), 400
+
+
+@app.route('/api/load-sheet', methods=['POST'])
+def load_sheet():
+    global CURRENT_SHEET, CURRENT_HEADER_ROW
+    data = request.json
+    if not data:
+        return jsonify({'error': 'No data provided'}), 400
+        
+    # Switch sheet if provided
+    sheet_name = data.get('sheet_name', CURRENT_SHEET)
+    if sheet_name not in EXCEL_SHEETS:
+        return jsonify({'error': f"Sheet '{sheet_name}' not found in workbook."}), 400
+        
+    # Read header row if provided
+    header_row_val = data.get('header_row', CURRENT_HEADER_ROW)
+    try:
+        CURRENT_HEADER_ROW = max(1, int(header_row_val))
+    except (ValueError, TypeError):
+        pass
+        
+    CURRENT_SHEET = sheet_name
+    records = parse_excel_database(CURRENT_DB_PATH, CURRENT_SHEET, CURRENT_HEADER_ROW)
+    save_db_config()
+    return jsonify({
+        'success': True,
+        'filename': CURRENT_DB_NAME,
+        'sheet_name': CURRENT_SHEET,
+        'header_row': CURRENT_HEADER_ROW,
+        'records': records
+    })
+
+
+@app.route('/api/customers-data', methods=['GET'])
+def get_customers_data():
+    customers = init_or_load_customers_data()
+    return jsonify({'success': True, 'customers': customers})
+
+
+@app.route('/api/add-customer-data', methods=['POST'])
+def add_customer_data():
+    data = request.json or {}
+    cust = (data.get('customer') or '').strip()
+    addr = (data.get('customer_address') or data.get('address') or data.get('ship_to') or '').strip()
+    contact = (data.get('customer_contact') or data.get('contact') or '').strip()
+
+    if not cust:
+        return jsonify({'error': 'Customer name is required'}), 400
+
+    customers = init_or_load_customers_data()
+
+    if cust not in customers:
+        customers[cust] = {
+            'addresses': [],
+            'contacts': []
+        }
+
+    if addr and addr not in customers[cust]['addresses']:
+        customers[cust]['addresses'].append(addr)
+
+    if contact and contact not in customers[cust]['contacts']:
+        customers[cust]['contacts'].append(contact)
+
+    try:
+        with open(CUSTOMERS_DATA_FILE, 'w', encoding='utf-8') as f:
+            json.dump(customers, f, indent=4)
+    except Exception as e:
+        return jsonify({'error': f'Failed to update customers_data.json: {str(e)}'}), 500
+
+    # Sync updated customer document to MongoDB collection 'customers'
+    db = get_mongo_db()
+    if db is not None:
+        try:
+            collection = db['customers']
+            doc = {
+                '_id': cust,
+                'customer': cust,
+                'addresses': customers[cust]['addresses'],
+                'contacts': customers[cust]['contacts'],
+                'updatedAt': datetime.utcnow()
+            }
+            collection.replace_one({'_id': cust}, doc, upsert=True)
+        except Exception as ex_mongo:
+            print(f"Error updating MongoDB customer collection: {ex_mongo}")
+
+    return jsonify({
+        'success': True,
+        'message': f'Customer details for "{cust}" updated successfully.',
+        'customers': customers
+    })
+
+
+@app.route('/api/save-order', methods=['POST'])
+def save_order():
+    global CURRENT_DB_PATH, CURRENT_SHEET, CURRENT_HEADER_ROW
+    if not app.testing and session.get('role') != 'admin':
+        return jsonify({'error': 'Forbidden. Only administrators can access this section.'}), 403
+
+    data = request.json
+    if not data:
+        return jsonify({'error': 'No data provided'}), 400
+        
+    if not CURRENT_DB_PATH or not os.path.exists(CURRENT_DB_PATH):
+        return jsonify({'error': 'No active database file loaded.'}), 400
+        
+    items = data.get('items')
+    if not items or not isinstance(items, list):
+        items = [{
+            'line_num': data.get('line_num', '1'),
+            'part_received': data.get('part_received', '')
+        }]
+
+    ext = os.path.splitext(CURRENT_DB_PATH)[1].lower()
+    try:
+        if ext in ['.xlsx', '.xls']:
+            wb = openpyxl.load_workbook(CURRENT_DB_PATH)
+            if not CURRENT_SHEET or CURRENT_SHEET not in wb.sheetnames:
+                sheet = wb.active
+            else:
+                sheet = wb[CURRENT_SHEET]
+                
+            # Helper to clean/cast values for Excel while preserving exact strings for identifiers and dates
+            def cast_val(val, is_numeric=False):
+                if val is None:
+                    return None
+                val_str = str(val).strip()
+                if val_str == "":
+                    return None
+                if not is_numeric:
+                    return val_str
+                try:
+                    if val_str.isdigit():
+                        return int(val_str)
+                    float_val = float(val_str)
+                    if float_val.is_integer():
+                        return int(float_val)
+                    return float_val
+                except ValueError:
+                    return val_str
+                    
+            # Find the actual last content row
+            max_r = sheet.max_row
+            last_content_row = 1
+            consecutive_empty = 0
+            for r in range(1, max_r + 1):
+                has_content = False
+                for c in range(1, 35):
+                    val = sheet.cell(row=r, column=c).value
+                    if val is not None and str(val).strip() != "":
+                        has_content = True
+                        break
+                if has_content:
+                    last_content_row = r
+                    consecutive_empty = 0
+                else:
+                    consecutive_empty += 1
+                    if consecutive_empty >= 100:
+                        break
+                        
+            next_row = last_content_row + 1
+            
+            # Numeric column 1-based indices: L, W, H, Weight, Charges
+            numeric_cols = {11, 12, 13, 14, 15, 25, 26, 27, 28, 31, 32}
+
+            # Vendor P.O. is not one of the 34 fixed columns, so locate (or add)
+            # it once before the loop.
+            vendor_po_col = None
+            if any(str(it.get('vendor_po') or '').strip() for it in items):
+                vendor_po_col = ensure_vendor_po_header_excel(sheet, CURRENT_HEADER_ROW)
+
+            for item in items:
+                line_num = str(item.get('line_num', '')).strip()
+                part_received = str(item.get('part_received', '')).strip()
+
+                def item_field(key, fallback_key=None):
+                    """Per-item value, falling back to the order-level field."""
+                    v = item.get(key)
+                    if v is not None and str(v).strip() != '':
+                        return str(v).strip()
+                    return field(fallback_key) if fallback_key else ''
+                
+                def field(key):
+                    """Read a request field as a trimmed string, tolerating null/numbers."""
+                    v = data.get(key)
+                    return '' if v is None else str(v).strip()
+
+                row_data = [
+                    # Col A "Date"  -> the line's RMS Order Date
+                    item_field('rms_order_date', 'inbound_date'),
+                    # Col B "RMS P.O" -> the line's RMS P.O.
+                    item_field('rms_po', 'rms_po'),
+                    part_received,
+                    field('vendor'),
+                    # Col E "Promise date" -> the line's RMS Need by Date
+                    item_field('rms_need_by_date', 'promise_date'),
+                    field('inbound_notes'),
+                    field('vendor_contact'),
+                    field('received_date'),
+                    field('inbound_carrier'),
+                    field('inbound_tracking'),
+                    field('inbound_l'),
+                    field('inbound_w'),
+                    field('inbound_h'),
+                    field('inbound_weight'),
+                    field('inbound_charges'),
+                    field('outbound_date'),
+                    field('customer'),
+                    field('customer_po'),
+                    field('rms_invoice'),
+                    field('ship_to'),
+                    line_num,
+                    str(item.get('hs_code') or data.get('hs_code') or '').strip(),
+                    field('shipped_date'),
+                    field('invoice_status'),
+                    field('outbound_l'),
+                    field('outbound_w'),
+                    field('outbound_h'),
+                    field('outbound_weight'),
+                    field('outbound_carrier'),
+                    field('outbound_tracking'),
+                    field('crating_charges'),
+                    field('shipping_charges'),
+                    field('customer_contact'),
+                    field('outbound_notes'),
+                ]
+                
+                for col_idx, val in enumerate(row_data, 1):
+                    is_num = col_idx in numeric_cols
+                    sheet.cell(row=next_row, column=col_idx, value=cast_val(val, is_numeric=is_num))
+
+                if vendor_po_col:
+                    sheet.cell(row=next_row, column=vendor_po_col,
+                               value=cast_val(item.get('vendor_po')))
+
+                next_row += 1
+                
+            try:
+                wb.save(CURRENT_DB_PATH)
+            except PermissionError:
+                wb.close()
+                filename = os.path.basename(CURRENT_DB_PATH) if CURRENT_DB_PATH else 'database'
+                return jsonify({'error': f"The Excel file '{filename}' is currently open in another program (e.g. Microsoft Excel). Please close the file and try again."}), 500
+            wb.close()
+            
+        else:
+            return jsonify({'error': 'Unsupported file format for saving.'}), 400
+            
+        # Sync saved customer, address, and contact to customers_data.json
+        save_cust = str(data.get('customer') or '').strip()
+        save_addr = str(data.get('ship_to') or '').strip()
+        save_contact = str(data.get('customer_contact') or '').strip()
+        if save_cust:
+            try:
+                cust_map = init_or_load_customers_data()
+                if save_cust not in cust_map:
+                    cust_map[save_cust] = {'addresses': [], 'contacts': []}
+                if save_addr and save_addr not in cust_map[save_cust]['addresses']:
+                    cust_map[save_cust]['addresses'].append(save_addr)
+                if save_contact and save_contact not in cust_map[save_cust]['contacts']:
+                    cust_map[save_cust]['contacts'].append(save_contact)
+                with open(CUSTOMERS_DATA_FILE, 'w', encoding='utf-8') as f:
+                    json.dump(cust_map, f, indent=4)
+
+                db = get_mongo_db()
+                if db is not None:
+                    collection = db['customers']
+                    doc = {
+                        '_id': save_cust,
+                        'customer': save_cust,
+                        'addresses': cust_map[save_cust]['addresses'],
+                        'contacts': cust_map[save_cust]['contacts'],
+                        'updatedAt': datetime.utcnow()
+                    }
+                    collection.replace_one({'_id': save_cust}, doc, upsert=True)
+            except Exception as ex_json:
+                print(f"Error syncing new order customer data: {ex_json}")
+
+        return jsonify({'success': True, 'message': 'Order saved successfully!'})
+        
+    except Exception as e:
+        print(f"Error saving order: {e}")
+        return jsonify({'error': f"Failed to save order: {str(e)}"}), 500
+
+
+@app.route('/api/generate', methods=['POST'])
+def generate_documents():
+    data = request.json
+    if not data:
+        return jsonify({'error': 'No data provided'}), 400
+        
+    try:
+        po_num = str(data.get('customer_po') or 'UNKNOWN_PO').strip()
+        rms_po = str(data.get('rms_po') or 'UNKNOWN_RMS').strip()
+        
+        # Clean filenames (replace slashes and spaces)
+        clean_po = "".join(c for c in po_num if c.isalnum() or c in '-_')
+        clean_rms = "".join(c for c in rms_po if c.isalnum() or c in '-_')
+        
+        # Output filenames
+        ps_filename = f"PS_{clean_po}_{clean_rms}.pdf"
+        ci_filename = f"CI_{clean_po}_{clean_rms}.pdf"
+        label_filename = f"Label_{clean_po}_{clean_rms}.docx"
+        
+        ps_path = os.path.join(OUTPUTS_DIR, ps_filename)
+        ci_path = os.path.join(OUTPUTS_DIR, ci_filename)
+        label_path = os.path.join(OUTPUTS_DIR, label_filename)
+        
+        # 1. Generate Printing Slip (PDF)
+        generate_printing_slip(ps_path, data)
+        
+        # 2. Generate Commercial Invoice (PDF)
+        generate_commercial_invoice(ci_path, data)
+        
+        # 3. Generate Part Labels (DOCX)
+        # Parse qty from request data
+        qty_str = data.get('qty', '4')
+        try:
+            qty = max(1, int(qty_str))
+        except (ValueError, TypeError):
+            qty = 4
+
+        generate_docx_labels(
+            template_path=TEMPLATE_DOCX_PATH,
+            output_path=label_path,
+            po_num=po_num,
+            part_num=data.get('part_num', ''),
+            description=data.get('part_desc', ''),
+            qty=qty,
+            items=data.get('items')
+        )
+        
+        return jsonify({
+            'success': True,
+            'message': 'All documents generated successfully!',
+            'files': {
+                'printing_slip': {
+                    'filename': ps_filename,
+                    'path': ps_path
+                },
+                'commercial_invoice': {
+                    'filename': ci_filename,
+                    'path': ci_path
+                },
+                'part_labels': {
+                    'filename': label_filename,
+                    'path': label_path
+                }
+            }
+        })
+        
+    except Exception as e:
+        print(f"Error generating files: {e}")
+        return jsonify({'error': str(e)}), 500
+
+
+
+def ensure_receiving_headers_excel(sheet, header_row_idx):
+    # Find existing headers
+    max_col = sheet.max_column
+    headers = [sheet.cell(row=header_row_idx, column=c).value for c in range(1, max_col + 1)]
+    headers_clean = [str(h).strip().lower() if h is not None else "" for h in headers]
+    
+    boxes_idx = -1
+    photo_idx = -1
+    report_idx = -1
+    
+    for i, h in enumerate(headers_clean):
+        if "boxes" in h or "no. of boxes" in h:
+            boxes_idx = i + 1
+        elif "photo" in h:
+            photo_idx = i + 1
+        elif "report" in h:
+            report_idx = i + 1
+            
+    # If not found, append to the end
+    curr_len = len(headers)
+    if boxes_idx == -1:
+        curr_len += 1
+        sheet.cell(row=header_row_idx, column=curr_len, value="No. of boxes")
+        boxes_idx = curr_len
+    if photo_idx == -1:
+        curr_len += 1
+        sheet.cell(row=header_row_idx, column=curr_len, value="photo")
+        photo_idx = curr_len
+    if report_idx == -1:
+        curr_len += 1
+        sheet.cell(row=header_row_idx, column=curr_len, value="Report")
+        report_idx = curr_len
+        
+    return boxes_idx, photo_idx, report_idx
+
+
+def ensure_captures_header_excel(sheet, header_row_idx):
+    max_col = sheet.max_column
+    headers = [sheet.cell(row=header_row_idx, column=c).value for c in range(1, max_col + 1)]
+    headers_clean = [str(h).strip().lower() if h is not None else "" for h in headers]
+    
+    captures_idx = -1
+    for i, h in enumerate(headers_clean):
+        if h == "captures":
+            captures_idx = i + 1
+            break
+            
+    if captures_idx == -1:
+        new_col = len(headers) + 1
+        sheet.cell(row=header_row_idx, column=new_col, value="Captures")
+        captures_idx = new_col
+        
+    return captures_idx
+
+
+def ensure_receiving_documents_header_excel(sheet, header_row_idx):
+    max_col = sheet.max_column
+    headers = [sheet.cell(row=header_row_idx, column=c).value for c in range(1, max_col + 1)]
+    headers_clean = [str(h).strip().lower() if h is not None else "" for h in headers]
+    
+    docs_idx = -1
+    for i, h in enumerate(headers_clean):
+        if h in ["receiving documents", "receiving_documents"]:
+            docs_idx = i + 1
+            break
+            
+    if docs_idx == -1:
+        new_col = len(headers) + 1
+        sheet.cell(row=header_row_idx, column=new_col, value="receiving documents")
+        docs_idx = new_col
+        
+    return docs_idx
+
+
+def ensure_invoice_date_header_excel(sheet, header_row_idx):
+    max_col = sheet.max_column
+    headers = [sheet.cell(row=header_row_idx, column=c).value for c in range(1, max_col + 1)]
+    headers_clean = [str(h).strip().lower() if h is not None else "" for h in headers]
+    
+    inv_date_idx = -1
+    for i, h in enumerate(headers_clean):
+        if "invoice date" in h or "invoice_date" in h or "inv date" in h:
+            inv_date_idx = i + 1
+            break
+            
+    if inv_date_idx == -1:
+        new_col = len(headers) + 1
+        sheet.cell(row=header_row_idx, column=new_col, value="Invoice Date")
+        inv_date_idx = new_col
+        
+    return inv_date_idx
+
+
+def ensure_invoice_number_header_excel(sheet, header_row_idx):
+    max_col = sheet.max_column
+    headers = [sheet.cell(row=header_row_idx, column=c).value for c in range(1, max_col + 1)]
+    headers_clean = [str(h).strip().lower() if h is not None else "" for h in headers]
+    
+    inv_num_idx = -1
+    for i, h in enumerate(headers_clean):
+        if "invoice number" in h or "invoice_number" in h or "invoice #" in h or "inv #" in h:
+            inv_num_idx = i + 1
+            break
+            
+    if inv_num_idx == -1:
+        if len(headers_clean) >= 19 and ("rms invoice" in headers_clean[18] or "invoice" in headers_clean[18]):
+            inv_num_idx = 19
+        else:
+            new_col = len(headers) + 1
+            sheet.cell(row=header_row_idx, column=new_col, value="Invoice Number")
+            inv_num_idx = new_col
+        
+    return inv_num_idx
+
+
+def ensure_payment_type_header_excel(sheet, header_row_idx):
+    max_col = sheet.max_column
+    headers = [sheet.cell(row=header_row_idx, column=c).value for c in range(1, max_col + 1)]
+    headers_clean = [str(h).strip().lower() if h is not None else "" for h in headers]
+    
+    idx = -1
+    for i, h in enumerate(headers_clean):
+        if "payment type" in h or "payment_type" in h or "pay type" in h:
+            idx = i + 1
+            break
+            
+    if idx == -1:
+        new_col = len(headers) + 1
+        sheet.cell(row=header_row_idx, column=new_col, value="Payment Type")
+        idx = new_col
+        
+    return idx
+
+
+def ensure_payment_reference_header_excel(sheet, header_row_idx):
+    max_col = sheet.max_column
+    headers = [sheet.cell(row=header_row_idx, column=c).value for c in range(1, max_col + 1)]
+    headers_clean = [str(h).strip().lower() if h is not None else "" for h in headers]
+    
+    idx = -1
+    for i, h in enumerate(headers_clean):
+        if "payment reference" in h or "payment_reference" in h or "payment ref" in h or "payment_ref" in h or "pay ref" in h:
+            idx = i + 1
+            break
+            
+    if idx == -1:
+        new_col = len(headers) + 1
+        sheet.cell(row=header_row_idx, column=new_col, value="Payment Reference")
+        idx = new_col
+        
+    return idx
+
+
+def ensure_payment_date_header_excel(sheet, header_row_idx):
+    max_col = sheet.max_column
+    headers = [sheet.cell(row=header_row_idx, column=c).value for c in range(1, max_col + 1)]
+    headers_clean = [str(h).strip().lower() if h is not None else "" for h in headers]
+    
+    idx = -1
+    for i, h in enumerate(headers_clean):
+        if "payment date" in h or "payment_date" in h or "pay date" in h:
+            idx = i + 1
+            break
+            
+    if idx == -1:
+        new_col = len(headers) + 1
+        sheet.cell(row=header_row_idx, column=new_col, value="Payment Date")
+        idx = new_col
+        
+    return idx
+
+
+def ensure_payment_mode_header_excel(sheet, header_row_idx):
+    max_col = sheet.max_column
+    headers = [sheet.cell(row=header_row_idx, column=c).value for c in range(1, max_col + 1)]
+    headers_clean = [str(h).strip().lower() if h is not None else "" for h in headers]
+    
+    idx = -1
+    for i, h in enumerate(headers_clean):
+        if "payment mode" in h or "payment_mode" in h or "pay mode" in h:
+            idx = i + 1
+            break
+            
+    if idx == -1:
+        new_col = len(headers) + 1
+        sheet.cell(row=header_row_idx, column=new_col, value="Payment Mode")
+        idx = new_col
+        
+    return idx
+
+
+def ensure_vendor_po_header_excel(sheet, header_row_idx):
+    max_col = sheet.max_column
+    headers = [sheet.cell(row=header_row_idx, column=c).value for c in range(1, max_col + 1)]
+    headers_clean = [str(h).strip().lower() if h is not None else "" for h in headers]
+
+    idx = -1
+    for i, h in enumerate(headers_clean):
+        if "vendor p.o" in h or "vendor po" in h or "vendor_po" in h:
+            idx = i + 1
+            break
+
+    if idx == -1:
+        new_col = len(headers) + 1
+        sheet.cell(row=header_row_idx, column=new_col, value="Vendor P.O")
+        idx = new_col
+
+    return idx
+
+def update_excel_records(file_path, sheet_name, header_row_idx, updates):
+    wb = openpyxl.load_workbook(file_path)
+    if not sheet_name or sheet_name not in wb.sheetnames:
+        sheet = wb.active
+    else:
+        sheet = wb[sheet_name]
+        
+    boxes_idx, photo_idx, report_idx = ensure_receiving_headers_excel(sheet, header_row_idx)
+    
+    # Helper to clean/cast values for Excel while preserving exact strings for identifiers and dates
+    def cast_val(val, is_numeric=False):
+        if val is None:
+            return None
+        val_str = str(val).strip()
+        if val_str == "":
+            return None
+        if not is_numeric:
+            return val_str
+        try:
+            if val_str.isdigit():
+                return int(val_str)
+            float_val = float(val_str)
+            if float_val.is_integer():
+                return int(float_val)
+            return float_val
+        except ValueError:
+            return val_str
+            
+    for update in updates:
+        row_id = int(update['row_id'])
+        
+        # Verify row_hash if provided
+        row_hash = update.get('row_hash')
+        if row_hash:
+            current_rec = get_excel_row_record(sheet, row_id, boxes_idx, photo_idx, report_idx, header_row_idx)
+            current_hash = calculate_record_hash(current_rec)
+            if current_hash != row_hash:
+                raise Exception(f"Row {row_id} has been modified by another user. Please refresh page and re-apply changes.")
+        
+        if 'received_date' in update:
+            sheet.cell(row=row_id, column=8, value=cast_val(update['received_date']))
+        if 'inbound_carrier' in update:
+            sheet.cell(row=row_id, column=9, value=cast_val(update['inbound_carrier']))
+        if 'inbound_tracking' in update:
+            sheet.cell(row=row_id, column=10, value=cast_val(update['inbound_tracking']))
+            
+        if 'inbound_l' in update:
+            sheet.cell(row=row_id, column=11, value=cast_val(update['inbound_l'], is_numeric=True))
+        if 'inbound_w' in update:
+            sheet.cell(row=row_id, column=12, value=cast_val(update['inbound_w'], is_numeric=True))
+        if 'inbound_h' in update:
+            sheet.cell(row=row_id, column=13, value=cast_val(update['inbound_h'], is_numeric=True))
+            
+        if 'inbound_weight' in update:
+            sheet.cell(row=row_id, column=14, value=cast_val(update['inbound_weight'], is_numeric=True))
+            
+        if 'inbound_notes' in update:
+            sheet.cell(row=row_id, column=6, value=cast_val(update['inbound_notes']))
+            
+        if boxes_idx != -1 and 'no_of_boxes' in update:
+            sheet.cell(row=row_id, column=boxes_idx, value=cast_val(update['no_of_boxes'], is_numeric=True))
+        if photo_idx != -1 and 'photo' in update:
+            sheet.cell(row=row_id, column=photo_idx, value=cast_val(update['photo']))
+        if report_idx != -1 and 'report' in update:
+            sheet.cell(row=row_id, column=report_idx, value=cast_val(update['report']))
+            
+        # Accounting fields
+        if 'invoice_date' in update or 'invoice_number' in update:
+            inv_d_val = str(update.get('invoice_date', '')).strip()
+            inv_n_val = str(update.get('invoice_number', '')).strip()
+            if inv_d_val and inv_n_val:
+                update['invoice_status'] = 'Invoiced'
+            elif 'invoice_status' not in update:
+                update['invoice_status'] = 'To Be Invoiced'
+
+        if 'invoice_status' in update:
+            sheet.cell(row=row_id, column=24, value=cast_val(update['invoice_status']))
+        if 'invoice_date' in update:
+            inv_d_col = ensure_invoice_date_header_excel(sheet, header_row_idx)
+            sheet.cell(row=row_id, column=inv_d_col, value=cast_val(update['invoice_date']))
+        if 'invoice_number' in update:
+            inv_n_col = ensure_invoice_number_header_excel(sheet, header_row_idx)
+            sheet.cell(row=row_id, column=inv_n_col, value=cast_val(update['invoice_number']))
+        if 'payment_type' in update:
+            pt_col = ensure_payment_type_header_excel(sheet, header_row_idx)
+            sheet.cell(row=row_id, column=pt_col, value=cast_val(update['payment_type']))
+        if 'payment_reference' in update or 'payment_ref' in update:
+            pref_val = update.get('payment_reference', update.get('payment_ref', ''))
+            pref_col = ensure_payment_reference_header_excel(sheet, header_row_idx)
+            sheet.cell(row=row_id, column=pref_col, value=cast_val(pref_val))
+        if 'payment_date' in update:
+            pd_col = ensure_payment_date_header_excel(sheet, header_row_idx)
+            sheet.cell(row=row_id, column=pd_col, value=cast_val(update['payment_date']))
+        if 'payment_mode' in update:
+            pm_col = ensure_payment_mode_header_excel(sheet, header_row_idx)
+            sheet.cell(row=row_id, column=pm_col, value=cast_val(update['payment_mode']))
+        if 'vendor_po' in update:
+            vpo_col = ensure_vendor_po_header_excel(sheet, header_row_idx)
+            sheet.cell(row=row_id, column=vpo_col, value=cast_val(update['vendor_po']))
+
+        # Outbound / shipping / order entry fields
+        if 'part_received' in update:
+            sheet.cell(row=row_id, column=3, value=cast_val(update['part_received']))
+        if 'outbound_date' in update:
+            sheet.cell(row=row_id, column=16, value=cast_val(update['outbound_date']))
+        if 'customer_po' in update:
+            sheet.cell(row=row_id, column=18, value=cast_val(update['customer_po']))
+        if 'ship_to' in update:
+            sheet.cell(row=row_id, column=20, value=cast_val(update['ship_to']))
+        if 'line_num' in update:
+            sheet.cell(row=row_id, column=21, value=cast_val(update['line_num']))
+        if 'hs_code' in update:
+            sheet.cell(row=row_id, column=22, value=cast_val(update['hs_code']))
+        if 'outbound_l' in update:
+            sheet.cell(row=row_id, column=25, value=cast_val(update['outbound_l'], is_numeric=True))
+        if 'outbound_w' in update:
+            sheet.cell(row=row_id, column=26, value=cast_val(update['outbound_w'], is_numeric=True))
+        if 'outbound_h' in update:
+            sheet.cell(row=row_id, column=27, value=cast_val(update['outbound_h'], is_numeric=True))
+        if 'outbound_weight' in update:
+            sheet.cell(row=row_id, column=28, value=cast_val(update['outbound_weight'], is_numeric=True))
+        if 'shipped_date' in update:
+            sheet.cell(row=row_id, column=23, value=cast_val(update['shipped_date']))
+        if 'outbound_carrier' in update:
+            sheet.cell(row=row_id, column=29, value=cast_val(update['outbound_carrier']))
+        if 'outbound_tracking' in update:
+            sheet.cell(row=row_id, column=30, value=cast_val(update['outbound_tracking']))
+        if 'outbound_notes' in update:
+            sheet.cell(row=row_id, column=34, value=cast_val(update['outbound_notes']))
+            
+    try:
+        wb.save(file_path)
+    except PermissionError:
+        wb.close()
+        filename = os.path.basename(file_path)
+        raise Exception(f"The Excel file '{filename}' is currently open in another program (e.g. Microsoft Excel). Please close the file and try again.")
+    wb.close()
+
+
+def excel_file_url(local_path):
+    """Build a file:// URL for an Excel HYPERLINK formula, per platform."""
+    abs_path = os.path.abspath(local_path)
+    if os.name == 'nt':
+        return "file:///" + abs_path.replace('/', '\\')
+    return "file://" + abs_path
+
+
+def excel_quote(text):
+    """Escape a string for embedding inside an Excel formula literal."""
+    return str(text).replace('"', '""')
+
+
+@app.route('/api/upload-photo', methods=['POST'])
+def upload_photo():
+    if 'file' not in request.files:
+        return jsonify({'error': 'No file part in request'}), 400
+        
+    file = request.files['file']
+    if file.filename == '':
+        return jsonify({'error': 'No selected file'}), 400
+        
+    if file:
+        filename = secure_filename(file.filename)
+        upload_folder = os.path.join(app.static_folder, 'uploads')
+        os.makedirs(upload_folder, exist_ok=True)
+        file_path = os.path.join(upload_folder, filename)
+        file.save(file_path)
+        
+        # Return web accessible path
+        web_path = f"/uploads/{filename}"
+        return jsonify({'success': True, 'url': web_path})
+        
+    return jsonify({'error': 'Upload failed'}), 500
+
+
+@app.route('/api/update-records', methods=['POST'])
+def update_records():
+    global CURRENT_DB_PATH, CURRENT_SHEET, CURRENT_HEADER_ROW
+    data = request.json
+    if not data or 'updates' not in data:
+        return jsonify({'error': 'No updates provided'}), 400
+        
+    if not CURRENT_DB_PATH or not os.path.exists(CURRENT_DB_PATH):
+        return jsonify({'error': 'No active database file loaded.'}), 400
+        
+    updates = data['updates']
+    ext = os.path.splitext(CURRENT_DB_PATH)[1].lower()
+    
+    # Completed Record restriction: Non-admins cannot edit operational fields on completed records
+    role = session.get('role', 'employee')
+    ACCOUNTING_FIELDS = {'row_id', 'row_hash', 'received_date', 'invoice_status', 'invoice_date', 'invoice_number', 'payment_type', 'payment_reference', 'payment_ref', 'payment_date', 'payment_mode'}
+    if role != 'admin':
+        current_records = load_current_database()
+        records_by_id = {r['row_id']: r for r in current_records if 'row_id' in r}
+        for upd in updates:
+            # Accounting-only updates are permitted even on completed records
+            if set(upd.keys()).issubset(ACCOUNTING_FIELDS):
+                continue
+                
+            r_id = upd.get('row_id')
+            rec = records_by_id.get(r_id)
+            if rec:
+                outbound_tr = (rec.get('outbound_tracking') or '').strip()
+                inbound_tr = (rec.get('inbound_tracking') or '').strip()
+                is_shipping_update = any(k in upd for k in ['outbound_tracking', 'shipped_date', 'outbound_carrier', 'ship_to', 'outbound_weight', 'outbound_l', 'outbound_w', 'outbound_h'])
+                is_receiving_update = any(k in upd for k in ['inbound_tracking', 'received_date', 'inbound_carrier', 'no_of_boxes', 'inbound_weight', 'inbound_l', 'inbound_w', 'inbound_h', 'photo', 'report'])
+                
+                if is_shipping_update and outbound_tr != '':
+                    return jsonify({'error': 'This order is completed in Shipping (Tracking / Pro # present). Only an Admin can edit details. Please ask an admin to make changes.'}), 403
+                if is_receiving_update and inbound_tr != '':
+                    return jsonify({'error': 'This order is completed in Receiving (Tracking# / Pro Number present). Only an Admin can edit details. Please ask an admin to make changes.'}), 403
+                if not is_shipping_update and not is_receiving_update and (outbound_tr != '' or inbound_tr != ''):
+                    return jsonify({'error': 'This order is completed (Tracking / Pro # present). Only an Admin can edit details. Please ask an admin to make changes.'}), 403
+
+    try:
+        if ext in ['.xlsx', '.xls']:
+            update_excel_records(CURRENT_DB_PATH, CURRENT_SHEET, CURRENT_HEADER_ROW, updates)
+        else:
+            return jsonify({'error': 'Unsupported file format.'}), 400
+            
+        return jsonify({'success': True, 'message': 'Records updated successfully!'})
+    except Exception as e:
+        print(f"Error updating records: {e}")
+        return jsonify({'error': f"Failed to update records: {str(e)}"}), 500
+
+
+def html_escape(value):
+    """Escape a value for safe interpolation into an HTML email body."""
+    import html as _html
+    if value is None:
+        return ""
+    return _html.escape(str(value), quote=True)
+
+
+@app.route('/api/send-email', methods=['POST'])
+def send_email_route():
+    data = request.json
+    if not data:
+        return jsonify({'error': 'No data provided'}), 400
+        
+    raw_emails = data.get('customer_emails') or data.get('customer_email')
+    customer_emails = []
+    if isinstance(raw_emails, str):
+        customer_emails = [e.strip() for e in raw_emails.split(',') if e.strip()]
+    elif isinstance(raw_emails, list):
+        customer_emails = [str(e).strip() for e in raw_emails if str(e).strip()]
+        
+    if not customer_emails:
+        return jsonify({'error': 'Customer email list cannot be empty'}), 400
+        
+    customer_email_to = ", ".join(customer_emails)
+
+    if data.get('email_type') == 'acknowledgement':
+        customer_po = data.get('customer_po', '').strip() or "N/A"
+        customer_name = data.get('customer', '').strip() or "Valued Customer"
+        hs_code = data.get('hs_code', '').strip() or "N/A"
+        received_date = data.get('received_date', '').strip() or data.get('outbound_date', '').strip() or "N/A"
+        items = data.get('items', [])
+        
+        item_rows_html = ""
+        item_text_lines = []
+        
+        for idx, item in enumerate(items, 1):
+            part_no = item.get('part_no', '').strip() or "N/A"
+            prod_name = item.get('product_name', '').strip() or "N/A"
+            desc = item.get('desc', '').strip() or "N/A"
+            qty = str(item.get('qty', '1')).strip()
+            mfr = item.get('manufacturer', '').strip() or "N/A"
+            
+            bg_color = "#ffffff" if idx % 2 != 0 else "#f9fafb"
+            item_rows_html += f"""
+            <tr style="background-color: {bg_color}; color: #1f2937;">
+              <td style="padding: 10px; text-align: center; border: 1px solid #e2e8f0; font-weight: bold;">{idx}</td>
+              <td style="padding: 10px; border: 1px solid #e2e8f0;">{html_escape(part_no)}</td>
+              <td style="padding: 10px; border: 1px solid #e2e8f0;">{html_escape(prod_name)}</td>
+              <td style="padding: 10px; border: 1px solid #e2e8f0;">{html_escape(desc)}</td>
+              <td style="padding: 10px; text-align: center; border: 1px solid #e2e8f0; font-weight: bold;">{html_escape(qty)}</td>
+              <td style="padding: 10px; border: 1px solid #e2e8f0;">{html_escape(mfr)}</td>
+            </tr>
+            """
+            item_text_lines.append(f"{idx}. Part No: {part_no} | Product: {prod_name} | Desc: {desc} | QTY: {qty} | MFR: {mfr}")
+
+        items_text_str = "\n".join(item_text_lines) if item_text_lines else "No items listed."
+        
+        body = (
+            f"Dear {customer_name},\n\n"
+            f"Thank you for your order! This is an order acknowledgement for your records.\n\n"
+            f"Customer P.O. #: {customer_po}\n"
+            f"Customer Name: {customer_name}\n"
+            f"HS Code: {hs_code}\n"
+            f"Received Date: {received_date}\n\n"
+            f"Requested Items:\n"
+            f"{items_text_str}\n\n"
+            f"If you have any questions, please feel free to contact us.\n\n"
+            f"Best regards,\n"
+            f"RMS Team"
+        )
+        
+        html_body = f"""<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Order Acknowledgement</title>
+</head>
+<body style="font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif; color: #333333; background-color: #f4f6f8; padding: 20px 0; margin: 0; width: 100%; -webkit-font-smoothing: antialiased;">
+  <div style="max-width: 650px; margin: 0 auto; background: #ffffff; border-radius: 8px; overflow: hidden; box-shadow: 0 4px 6px rgba(0, 0, 0, 0.05); border: 1px solid #e1e4e8;">
+    <div style="background-color: #2563eb; color: #ffffff; padding: 24px; text-align: center;">
+      <h2 style="margin: 0; font-size: 20px; font-weight: 600; letter-spacing: 0.5px;">Order Acknowledgement</h2>
+    </div>
+    <div style="padding: 30px;">
+      <p style="font-size: 15px; line-height: 1.5; margin: 0 0 16px 0;">Dear {html_escape(customer_name)},</p>
+      <p style="font-size: 15px; line-height: 1.5; margin: 0 0 20px 0;">Thank you for your order! We have received your request and processed the order with the following details:</p>
+      
+      <table style="width: 100%; border-collapse: collapse; margin-bottom: 25px; background-color: #f9fafb; border-radius: 6px; overflow: hidden;">
+        <tr>
+          <td style="padding: 10px 16px; font-weight: 600; color: #4b5563; border-bottom: 1px solid #eef2f6; width: 35%;">Customer Name</td>
+          <td style="padding: 10px 16px; color: #1f2937; border-bottom: 1px solid #eef2f6;">{html_escape(customer_name)}</td>
+        </tr>
+        <tr>
+          <td style="padding: 10px 16px; font-weight: 600; color: #4b5563; border-bottom: 1px solid #eef2f6;">Customer P.O. #</td>
+          <td style="padding: 10px 16px; color: #1f2937; border-bottom: 1px solid #eef2f6; font-weight: bold;">{html_escape(customer_po)}</td>
+        </tr>
+        <tr>
+          <td style="padding: 10px 16px; font-weight: 600; color: #4b5563; border-bottom: 1px solid #eef2f6;">HS Code</td>
+          <td style="padding: 10px 16px; color: #1f2937; border-bottom: 1px solid #eef2f6;">{html_escape(hs_code)}</td>
+        </tr>
+        <tr>
+          <td style="padding: 10px 16px; font-weight: 600; color: #4b5563;">Received Date</td>
+          <td style="padding: 10px 16px; color: #1f2937;">{html_escape(received_date)}</td>
+        </tr>
+      </table>
+
+      <h3 style="font-size: 15px; color: #1f2937; margin: 0 0 12px 0; border-bottom: 2px solid #2563eb; padding-bottom: 6px; display: inline-block;">Requested Items</h3>
+
+      <table style="width: 100%; border-collapse: collapse; margin-top: 8px; margin-bottom: 20px; font-size: 13px;">
+        <thead>
+          <tr style="background-color: #cbd5e1; color: #1e293b;">
+            <th style="padding: 10px; text-align: center; border: 1px solid #94a3b8; width: 35px;">#</th>
+            <th style="padding: 10px; text-align: left; border: 1px solid #94a3b8;">Part No</th>
+            <th style="padding: 10px; text-align: left; border: 1px solid #94a3b8;">Product Name</th>
+            <th style="padding: 10px; text-align: left; border: 1px solid #94a3b8;">Description</th>
+            <th style="padding: 10px; text-align: center; border: 1px solid #94a3b8; width: 45px;">QTY</th>
+            <th style="padding: 10px; text-align: left; border: 1px solid #94a3b8;">Manufacturer</th>
+          </tr>
+        </thead>
+        <tbody>
+          {item_rows_html}
+        </tbody>
+      </table>
+
+      <p style="font-size: 14px; line-height: 1.5; color: #4b5563; margin-top: 20px;">If you have any questions or require updates regarding this order, please contact our support team.</p>
+    </div>
+    <div style="background-color: #f9fafb; padding: 18px; text-align: center; border-top: 1px solid #eef2f6; font-size: 13px; color: #6b7280;">
+      Best regards,<br>
+      <span style="font-weight: bold; color: #1f2937;">RMS Team</span>
+    </div>
+  </div>
+</body>
+</html>"""
+
+        api_key = os.environ.get('MAILGUN_API_KEY', '').strip()
+        domain = os.environ.get('MAILGUN_DOMAIN', '').strip()
+        if not api_key or not domain:
+            return jsonify({'error': 'Email is not configured. Set MAILGUN_API_KEY and MAILGUN_DOMAIN in the .env file.'}), 500
+        url = f"https://api.mailgun.net/v3/{domain}/messages"
+        
+        import base64
+        import urllib.request
+        import urllib.parse
+        import urllib.error
+        
+        auth_str = f"api:{api_key}"
+        auth_b64 = base64.b64encode(auth_str.encode('utf-8')).decode('utf-8')
+        headers = {
+            "Authorization": f"Basic {auth_b64}",
+            "Content-Type": "application/x-www-form-urlencoded"
+        }
+        
+        customer_subject = f"Order Acknowledgement - Customer P.O. #{customer_po}"
+        post_data_customer = {
+            "from": f"Mailgun Sandbox <postmaster@{domain}>",
+            "to": customer_email_to,
+            "subject": customer_subject,
+            "text": body,
+            "html": html_body
+        }
+        encoded_customer = urllib.parse.urlencode(post_data_customer).encode('utf-8')
+        req_customer = urllib.request.Request(url, data=encoded_customer, headers=headers, method="POST")
+        
+        try:
+            with urllib.request.urlopen(req_customer) as response:
+                pass
+            print(f"[EMAIL SENT] Acknowledgement email sent successfully to {customer_email_to}")
+            return jsonify({'success': True, 'message': 'Acknowledgement email sent successfully!'})
+        except urllib.error.HTTPError as e:
+            err_body = e.read().decode('utf-8', errors='ignore')
+            print(f"[EMAIL SERVICE NOTICE] Mailgun HTTP Error {e.code} ({e.reason}) for domain {domain}: {err_body}")
+            print(f"[LOGGED ACKNOWLEDGEMENT EMAIL TO {customer_email_to}]\nSubject: {customer_subject}\n{body}")
+            return jsonify({
+                'success': True,
+                'warning': f"Order saved! Email logged to server console (Mailgun key returned 401 Unauthorized). Update MAILGUN_API_KEY in .env when ready.",
+                'message': 'Logged email locally.'
+            })
+        except Exception as e:
+            print(f"[EMAIL SERVICE NOTICE] Error sending acknowledgement email: {e}")
+            print(f"[LOGGED ACKNOWLEDGEMENT EMAIL TO {customer_email_to}]\nSubject: {customer_subject}\n{body}")
+            return jsonify({
+                'success': True,
+                'warning': f"Order saved! Email logged locally due to network/credential error: {str(e)}",
+                'message': 'Logged email locally.'
+            })
+
+    if 'record' not in data:
+        return jsonify({'error': 'Missing record data'}), 400
+    
+    record = data.get('record') or {}
+    
+    # Construct email details
+    customer_po = record.get('customer_po', '').strip() or "N/A"
+    rms_po = record.get('rms_po', '').strip() or "N/A"
+    shipped_date = record.get('shipped_date', '').strip() or "N/A"
+    order_date = record.get('outbound_date', '').strip() or "N/A"
+    weight = record.get('outbound_weight', '').strip() or "N/A"
+    out_l = record.get('outbound_l', '').strip() or "N/A"
+    out_w = record.get('outbound_w', '').strip() or "N/A"
+    out_h = record.get('outbound_h', '').strip() or "N/A"
+    carrier = record.get('outbound_carrier', '').strip() or "N/A"
+    tracking = record.get('outbound_tracking', '').strip() or "N/A"
+    customer_name = record.get('customer', '').strip() or "Valued Customer"
+    
+    dimensions = f"{out_l} x {out_w} x {out_h} Inches"
+    if out_l == "N/A" and out_w == "N/A" and out_h == "N/A":
+        dimensions = "N/A"
+    
+    # Text fallback with only metadata (excluding Line Number)
+    body = (
+        f"Dear {customer_name},\n\n"
+        f"This is a shipment notification for your order. Please find the shipping and order metadata below:\n\n"
+        f"Customer P.O.: {customer_po}\n"
+        f"Shipping Date: {shipped_date}\n"
+        f"Order Date: {order_date}\n"
+        f"Weight (Lbs.): {weight}\n"
+        f"LxWxH (Inches): {dimensions}\n"
+        f"Carrier: {carrier}\n"
+        f"Tracking / Pro #: {tracking}\n\n"
+        f"If you have any questions, please feel free to contact us.\n\n"
+        f"Best regards,\n"
+        f"RMS Team"
+    )
+    
+    # Beautiful HTML table template (excluding Line Number)
+    html_body = f"""<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Shipment Notification</title>
+</head>
+<body style="font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif; color: #333333; background-color: #f4f6f8; padding: 20px 0; margin: 0; width: 100%; -webkit-font-smoothing: antialiased;">
+  <div style="max-width: 600px; margin: 0 auto; background: #ffffff; border-radius: 8px; overflow: hidden; box-shadow: 0 4px 6px rgba(0, 0, 0, 0.05); border: 1px solid #e1e4e8;">
+    <div style="background-color: #1a56db; color: #ffffff; padding: 24px; text-align: center;">
+      <h2 style="margin: 0; font-size: 20px; font-weight: 600; letter-spacing: 0.5px;">Shipment Notification</h2>
+    </div>
+    <div style="padding: 30px;">
+      <p style="font-size: 15px; line-height: 1.5; margin: 0 0 16px 0;">Dear {html_escape(customer_name)},</p>
+      <p style="font-size: 15px; line-height: 1.5; margin: 0 0 24px 0;">This is a shipment notification for your order. Please find the shipping and order metadata below:</p>
+      
+      <table style="width: 100%; border-collapse: collapse; margin-top: 15px; margin-bottom: 25px;">
+        <tr style="background-color: #ffffff;">
+          <td style="padding: 12px 16px; text-align: left; border-bottom: 1px solid #eef2f6; font-weight: 600; color: #4b5563; width: 45%; font-size: 14px;">Customer P.O.</td>
+          <td style="padding: 12px 16px; text-align: left; border-bottom: 1px solid #eef2f6; color: #1f2937; font-size: 14px;">{html_escape(customer_po)}</td>
+        </tr>
+        <tr style="background-color: #f9fafb;">
+          <td style="padding: 12px 16px; text-align: left; border-bottom: 1px solid #eef2f6; font-weight: 600; color: #4b5563; width: 45%; font-size: 14px;">Shipping Date</td>
+          <td style="padding: 12px 16px; text-align: left; border-bottom: 1px solid #eef2f6; color: #1f2937; font-size: 14px;">{html_escape(shipped_date)}</td>
+        </tr>
+        <tr style="background-color: #ffffff;">
+          <td style="padding: 12px 16px; text-align: left; border-bottom: 1px solid #eef2f6; font-weight: 600; color: #4b5563; width: 45%; font-size: 14px;">Order Date</td>
+          <td style="padding: 12px 16px; text-align: left; border-bottom: 1px solid #eef2f6; color: #1f2937; font-size: 14px;">{html_escape(order_date)}</td>
+        </tr>
+        <tr style="background-color: #f9fafb;">
+          <td style="padding: 12px 16px; text-align: left; border-bottom: 1px solid #eef2f6; font-weight: 600; color: #4b5563; width: 45%; font-size: 14px;">Weight (Lbs.)</td>
+          <td style="padding: 12px 16px; text-align: left; border-bottom: 1px solid #eef2f6; color: #1f2937; font-size: 14px;">{html_escape(weight)}</td>
+        </tr>
+        <tr style="background-color: #ffffff;">
+          <td style="padding: 12px 16px; text-align: left; border-bottom: 1px solid #eef2f6; font-weight: 600; color: #4b5563; width: 45%; font-size: 14px;">LxWxH (Inches)</td>
+          <td style="padding: 12px 16px; text-align: left; border-bottom: 1px solid #eef2f6; color: #1f2937; font-size: 14px;">{html_escape(dimensions)}</td>
+        </tr>
+        <tr style="background-color: #f9fafb;">
+          <td style="padding: 12px 16px; text-align: left; border-bottom: 1px solid #eef2f6; font-weight: 600; color: #4b5563; width: 45%; font-size: 14px;">Carrier</td>
+          <td style="padding: 12px 16px; text-align: left; border-bottom: 1px solid #eef2f6; color: #1f2937; font-size: 14px;">{html_escape(carrier)}</td>
+        </tr>
+        <tr style="background-color: #ffffff;">
+          <td style="padding: 12px 16px; text-align: left; border-bottom: 1px solid #eef2f6; font-weight: 600; color: #4b5563; width: 45%; font-size: 14px;">Tracking / Pro #</td>
+          <td style="padding: 12px 16px; text-align: left; border-bottom: 1px solid #eef2f6; color: #1f2937; font-size: 14px; font-weight: bold;">{html_escape(tracking)}</td>
+        </tr>
+      </table>
+      
+      <p style="font-size: 15px; line-height: 1.5; margin: 0 0 20px 0;">If you have any questions, please feel free to contact us.</p>
+    </div>
+    <div style="background-color: #f9fafb; padding: 20px; text-align: center; border-top: 1px solid #eef2f6; font-size: 13px; color: #6b7280;">
+      Best regards,<br>
+      <span style="font-weight: bold; color: #1f2937;">RMS Team</span>
+    </div>
+  </div>
+</body>
+</html>"""
+
+    api_key = os.environ.get('MAILGUN_API_KEY', '').strip()
+    domain = os.environ.get('MAILGUN_DOMAIN', '').strip()
+    if not api_key or not domain:
+        return jsonify({'error': 'Email is not configured. Set MAILGUN_API_KEY and MAILGUN_DOMAIN in the .env file.'}), 500
+    url = f"https://api.mailgun.net/v3/{domain}/messages"
+    
+    import base64
+    import urllib.request
+    import urllib.parse
+    
+    auth_str = f"api:{api_key}"
+    auth_b64 = base64.b64encode(auth_str.encode('utf-8')).decode('utf-8')
+    headers = {
+        "Authorization": f"Basic {auth_b64}",
+        "Content-Type": "application/x-www-form-urlencoded"
+    }
+    
+    # 1. Send to Customer(s)
+    customer_subject = f"Shipment Notification - RMS P.O. #{rms_po} / Customer P.O. #{customer_po}"
+    post_data_customer = {
+        "from": f"Mailgun Sandbox <postmaster@{domain}>",
+        "to": customer_email_to,
+        "subject": customer_subject,
+        "text": body,
+        "html": html_body
+    }
+    encoded_customer = urllib.parse.urlencode(post_data_customer).encode('utf-8')
+    req_customer = urllib.request.Request(url, data=encoded_customer, headers=headers, method="POST")
+    
+    # 2. Send to Team
+    team_subject = f"Copy of shipment email sent Customer: {customer_po}"
+    team_emails = ["rajan@rmsint.net", "sales@rmsint.net"]
+    team_to_str = ", ".join(team_emails)
+    post_data_team = {
+        "from": f"Mailgun Sandbox <postmaster@{domain}>",
+        "to": team_to_str,
+        "subject": team_subject,
+        "text": body,
+        "html": html_body
+    }
+    encoded_team = urllib.parse.urlencode(post_data_team).encode('utf-8')
+    req_team = urllib.request.Request(url, data=encoded_team, headers=headers, method="POST")
+    
+    try:
+        # Send customer email
+        with urllib.request.urlopen(req_customer) as response_cust:
+            res_body_cust = response_cust.read().decode('utf-8')
+            
+        # Send team email (fail-safe wrapper)
+        try:
+            with urllib.request.urlopen(req_team) as response_team:
+                pass
+        except Exception as e_team:
+            print(f"Error sending email to team: {e_team}")
+            
+        return jsonify({
+            'success': True,
+            'message': 'Email sent successfully!',
+            'response': res_body_cust
+        })
+    except Exception as e:
+        print(f"Error sending email: {e}")
+        error_body = ""
+        if hasattr(e, 'read'):
+            try:
+                error_body = e.read().decode('utf-8')
+            except Exception:
+                pass
+        err_msg = f"{str(e)}: {error_body}" if error_body else str(e)
+        if "401" in err_msg or "Unauthorized" in err_msg:
+            return jsonify({'error': f"Failed to send email: Mailgun API Key is invalid or unauthorized (HTTP 401). Please update MAILGUN_API_KEY in .env file."}), 500
+        return jsonify({'error': f"Failed to send email: {err_msg}"}), 500
+
+
+def fetch_from_scanner_api(endpoint, method='GET', payload=None):
+    import urllib.request
+    import json
+    import os
+    
+    scanner_url = os.environ.get('SCANNER_APP_URL', 'https://rms-scanner.vercel.app')
+    token = os.environ.get('SHARED_API_TOKEN', '')
+    if not token:
+        return {'success': False, 'error': 'SHARED_API_TOKEN is not set. Add it to the .env file.'}
+    
+    url = f"{scanner_url.rstrip('/')}{endpoint}"
+    req = urllib.request.Request(url, method=method)
+    req.add_header('Authorization', f'Bearer {token}')
+    req.add_header('Content-Type', 'application/json')
+    
+    data_bytes = None
+    if payload is not None:
+        data_bytes = json.dumps(payload).encode('utf-8')
+        
+    try:
+        import ssl
+        # Certificates are verified: this request carries a bearer token over
+        # the public internet, so an unauthenticated TLS channel would let a
+        # man-in-the-middle read it.
+        ctx = ssl.create_default_context()
+
+        with urllib.request.urlopen(req, data=data_bytes, timeout=10, context=ctx) as response:
+            res_data = response.read().decode('utf-8')
+            return json.loads(res_data)
+    except Exception as e:
+        print(f"Error fetching from scanner API {url}: {e}")
+        return {'success': False, 'error': str(e)}
+
+
+@app.route('/api/check-scans')
+def check_scans():
+    res = fetch_from_scanner_api('/api/scan')
+    if not res.get('success'):
+        return jsonify({'error': f"Failed to fetch scans from scanner app: {res.get('error')}"}), 500
+    return jsonify({'success': True, 'scans': res.get('scans', [])})
+
+
+@app.route('/api/shipping-captures')
+def get_shipping_captures():
+    res = fetch_from_scanner_api('/api/shipping-capture')
+    if not res.get('success'):
+        return jsonify({'error': f"Failed to fetch captures from scanner app: {res.get('error')}"}), 500
+    return jsonify({'success': True, 'captures': res.get('captures', [])})
+
+
+@app.route('/api/link-shipping-images', methods=['POST'])
+def link_shipping_images():
+    import base64
+    import os
+    
+    data = request.json
+    if not data or 'image_ids' not in data or 'folder_path' not in data:
+        return jsonify({'error': 'Missing required parameters'}), 400
+        
+    image_ids = data['image_ids']
+    folder_path = str(data.get('folder_path') or '').strip()
+    row_id = data.get('row_id')
+    customer_po = data.get('customer_po', '').strip() or "capture"
+    rms_po = data.get('rms_po', '').strip()
+    
+    if not image_ids:
+        return jsonify({'error': 'No images selected'}), 400
+    if not folder_path:
+        return jsonify({'error': 'Folder path cannot be empty'}), 400
+        
+    try:
+        try:
+            os.makedirs(folder_path, exist_ok=True)
+        except Exception as e_fs:
+            return jsonify({'error': f"Failed to access/create directory {folder_path}: {str(e_fs)}"}), 500
+            
+        # Fetch all captures via Next.js API
+        res = fetch_from_scanner_api('/api/shipping-capture')
+        if not res.get('success'):
+            return jsonify({'error': f"Failed to fetch captures: {res.get('error')}"}), 500
+            
+        captures = {c['id']: c for c in res.get('captures', [])}
+        
+        import time
+        saved_count = 0
+        saved_file_paths = []
+        linked_ids = []
+        
+        for idx, img_id in enumerate(image_ids):
+            doc = captures.get(img_id)
+            if not doc:
+                continue
+                
+            image_data_url = doc.get('image', '')
+            if not image_data_url or ',' not in image_data_url:
+                continue
+                
+            # Decode base64
+            header, base64_data = image_data_url.split(',', 1)
+            image_bytes = base64.b64decode(base64_data)
+            
+            # Save locally
+            timestamp = int(time.time())
+            filename = f"capture_{timestamp}_{idx}_{img_id}.jpg"
+            file_path = os.path.join(folder_path, filename)
+            
+            with open(file_path, 'wb') as f:
+                f.write(image_bytes)
+            saved_count += 1
+            saved_file_paths.append(file_path)
+            linked_ids.append(img_id)
+            
+        # Call Next.js API to delete these linked images from MongoDB
+        if linked_ids:
+            del_res = fetch_from_scanner_api('/api/shipping-capture', method='POST', payload={
+                'action': 'delete',
+                'image_ids': linked_ids
+            })
+            if not del_res.get('success'):
+                print(f"Warning: Failed to delete linked captures from scanner app: {del_res.get('error')}")
+                
+        # Construct and write Excel hyperlink formulas
+        if saved_file_paths and row_id and CURRENT_DB_PATH and os.path.exists(CURRENT_DB_PATH):
+            formulas = []
+            label_prefix = f"{customer_po}_{rms_po}" if rms_po else customer_po
+            for i, fp in enumerate(saved_file_paths):
+                file_url = excel_file_url(fp)
+                friendly_name = f"{label_prefix}.jpg" if len(saved_file_paths) == 1 else f"{label_prefix}_{i + 1}.jpg"
+                formulas.append(f'HYPERLINK("{excel_quote(file_url)}", "{excel_quote(friendly_name)}")')
+                
+            wb = openpyxl.load_workbook(CURRENT_DB_PATH)
+            sheet = wb[CURRENT_SHEET] if CURRENT_SHEET in wb.sheetnames else wb.active
+            
+            captures_col = ensure_captures_header_excel(sheet, CURRENT_HEADER_ROW)
+            cell = sheet.cell(row=int(row_id), column=captures_col)
+            existing_val = cell.value
+            
+            if existing_val and isinstance(existing_val, str) and existing_val.strip().startswith('='):
+                combined_val = existing_val.strip() + " & \", \" & " + " & \", \" & ".join(formulas)
+            else:
+                combined_val = "=" + " & \", \" & ".join(formulas)
+                
+            cell.value = combined_val
+            
+            wb.save(CURRENT_DB_PATH)
+            wb.close()
+            
+        return jsonify({
+            'success': True,
+            'message': f"Successfully linked {saved_count} images to shipping. Saved in {folder_path}."
+        })
+    except Exception as e:
+        print(f"Error linking shipping images: {e}")
+        return jsonify({'error': f"Failed to link images: {str(e)}"}), 500
+
+
+@app.route('/api/receiving-documents')
+def get_receiving_documents():
+    res = fetch_from_scanner_api('/api/receiving-documents')
+    if not res.get('success'):
+        return jsonify({'error': f"Failed to fetch documents from scanner app: {res.get('error')}"}), 500
+    return jsonify({'success': True, 'documents': res.get('documents', [])})
+
+
+@app.route('/api/link-receiving-documents', methods=['POST'])
+def link_receiving_documents():
+    import base64
+    import os
+    
+    data = request.json
+    if not data or 'document_ids' not in data or 'folder_path' not in data:
+        return jsonify({'error': 'Missing required parameters'}), 400
+        
+    document_ids = data['document_ids']
+    folder_path = str(data.get('folder_path') or '').strip()
+    row_id = data.get('row_id')
+    customer_po = data.get('customer_po', '').strip() or "document"
+    rms_po = data.get('rms_po', '').strip()
+    
+    if not document_ids:
+        return jsonify({'error': 'No documents selected'}), 400
+    if not folder_path:
+        return jsonify({'error': 'Folder path cannot be empty'}), 400
+        
+    try:
+        try:
+            os.makedirs(folder_path, exist_ok=True)
+        except Exception as e_fs:
+            return jsonify({'error': f"Failed to access/create directory {folder_path}: {str(e_fs)}"}), 500
+            
+        # Fetch all documents via Next.js API
+        res = fetch_from_scanner_api('/api/receiving-documents')
+        if not res.get('success'):
+            return jsonify({'error': f"Failed to fetch documents: {res.get('error')}"}), 500
+            
+        documents = {d['id']: d for d in res.get('documents', [])}
+        
+        import time
+        saved_count = 0
+        saved_file_paths = []
+        linked_ids = []
+        
+        for idx, doc_id in enumerate(document_ids):
+            doc = documents.get(doc_id)
+            if not doc:
+                continue
+                
+            pdf_data_url = doc.get('pdf', '')
+            if not pdf_data_url or ',' not in pdf_data_url:
+                continue
+                
+            # Decode base64
+            header, base64_data = pdf_data_url.split(',', 1)
+            pdf_bytes = base64.b64decode(base64_data)
+            
+            # Save locally as PDF
+            timestamp = int(time.time())
+            filename = f"doc_{timestamp}_{idx}_{doc_id}.pdf"
+            file_path = os.path.join(folder_path, filename)
+            
+            with open(file_path, 'wb') as f:
+                f.write(pdf_bytes)
+            saved_count += 1
+            saved_file_paths.append(file_path)
+            linked_ids.append(doc_id)
+            
+        # Call Next.js API to delete these linked documents from MongoDB
+        if linked_ids:
+            del_res = fetch_from_scanner_api('/api/receiving-documents', method='POST', payload={
+                'action': 'delete',
+                'document_ids': linked_ids
+            })
+            if not del_res.get('success'):
+                print(f"Warning: Failed to delete linked documents from scanner app: {del_res.get('error')}")
+                
+        # Construct and write Excel hyperlink formulas to current selected Excel spreadsheet (CURRENT_DB_PATH / CURRENT_SHEET)
+        if saved_file_paths and row_id and CURRENT_DB_PATH and os.path.exists(CURRENT_DB_PATH):
+            formulas = []
+            label_prefix = f"{customer_po}_{rms_po}" if rms_po else customer_po
+            for i, fp in enumerate(saved_file_paths):
+                file_url = excel_file_url(fp)
+                friendly_name = f"{label_prefix}.pdf" if len(saved_file_paths) == 1 else f"{label_prefix}_{i + 1}.pdf"
+                formulas.append(f'HYPERLINK("{excel_quote(file_url)}", "{excel_quote(friendly_name)}")')
+                
+            wb = openpyxl.load_workbook(CURRENT_DB_PATH)
+            sheet = wb[CURRENT_SHEET] if CURRENT_SHEET in wb.sheetnames else wb.active
+            
+            docs_col = ensure_receiving_documents_header_excel(sheet, CURRENT_HEADER_ROW)
+            cell = sheet.cell(row=int(row_id), column=docs_col)
+            existing_val = cell.value
+            
+            if existing_val and isinstance(existing_val, str) and existing_val.strip().startswith('='):
+                combined_val = existing_val.strip() + " & \", \" & " + " & \", \" & ".join(formulas)
+            else:
+                combined_val = "=" + " & \", \" & ".join(formulas)
+                
+            cell.value = combined_val
+            
+            wb.save(CURRENT_DB_PATH)
+            wb.close()
+            
+        return jsonify({
+            'success': True,
+            'message': f"Successfully linked {saved_count} document(s) to receiving. Saved in {folder_path}."
+        })
+    except Exception as e:
+        print(f"Error linking receiving documents: {e}")
+        return jsonify({'error': f"Failed to link documents: {str(e)}"}), 500
+
+
+@app.route('/api/browse-directory', methods=['POST'])
+def browse_directory():
+    # Native dialogs per platform. tkinter cannot be used here: it must own the
+    # process main thread, and this runs on a Flask worker thread (which throws
+    # on macOS).
+    import platform
+    import subprocess
+
+    system_os = platform.system()
+    directory = None
+
+    try:
+        if system_os == 'Darwin':
+            script = 'POSIX path of (choose folder with prompt "Select Shipping Captures Base Directory")'
+            proc = subprocess.run(['osascript', '-e', script], capture_output=True, text=True)
+            if proc.returncode == 0:
+                directory = proc.stdout.strip()
+        elif system_os == 'Windows':
+            ps_script = (
+                "[System.Reflection.Assembly]::LoadWithPartialName('System.Windows.Forms') | Out-Null;"
+                "$dialog = New-Object System.Windows.Forms.FolderBrowserDialog;"
+                "$dialog.Description = 'Select Shipping Captures Base Directory';"
+                "$res = $dialog.ShowDialog();"
+                "if ($res -eq 'OK') { Write-Output $dialog.SelectedPath }"
+            )
+            proc = subprocess.run(
+                ['powershell', '-NoProfile', '-Command', ps_script],
+                capture_output=True,
+                text=True,
+                creationflags=0x08000000  # CREATE_NO_WINDOW
+            )
+            if proc.returncode == 0:
+                directory = proc.stdout.strip()
+        else:
+            return jsonify({'error': 'Directory browsing is not supported on this platform. Type the folder path instead.'}), 400
+
+        if directory:
+            return jsonify({'success': True, 'directory': directory})
+        return jsonify({'success': False, 'message': 'No directory selected'})
+    except Exception as e:
+        print(f"Error opening directory dialog: {e}")
+        return jsonify({'error': f"Could not open directory browser: {str(e)}"}), 500
+
+
+@app.route('/api/generated-files')
+def get_generated_files():
+    try:
+        files = []
+        if os.path.exists(OUTPUTS_DIR):
+            for filename in os.listdir(OUTPUTS_DIR):
+                if filename.startswith('.'):
+                    continue
+                path = os.path.join(OUTPUTS_DIR, filename)
+                if os.path.isfile(path):
+                    stat = os.stat(path)
+                    files.append({
+                        'name': filename,
+                        'path': path,
+                        'size': stat.st_size,
+                        'mtime': stat.st_mtime
+                    })
+            # Sort by modification time, newest first
+            files.sort(key=lambda x: x['mtime'], reverse=True)
+        return jsonify(files)
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+
+def clean_local_path(path_str):
+    if not path_str:
+        return ""
+        
+    import urllib.parse
+    import urllib.request
+    import sys
+    
+    unquoted = urllib.parse.unquote(path_str)
+    
+    if unquoted.lower().startswith("file:///"):
+        from urllib.parse import urlparse
+        parsed = urlparse(unquoted)
+        local_path = urllib.request.url2pathname(parsed.path)
+        if local_path.startswith('/') and len(local_path) > 2 and local_path[1].isalpha() and local_path[2] == ':':
+            local_path = local_path[1:]
+        elif local_path.startswith('\\') and len(local_path) > 2 and local_path[1].isalpha() and local_path[2] == ':':
+            local_path = local_path[1:]
+        return local_path
+    elif unquoted.lower().startswith("file://"):
+        path_str = unquoted[7:]
+    else:
+        path_str = unquoted
+        
+    if sys.platform == 'win32' or (os.name == 'nt'):
+        path_str = os.path.normpath(path_str)
+        if path_str.startswith('/') or path_str.startswith('\\'):
+            if len(path_str) > 2 and path_str[1].isalpha() and path_str[2] == ':':
+                path_str = path_str[1:]
+    else:
+        path_str = os.path.normpath(path_str)
+        
+    return path_str
+
+
+@app.route('/api/open-file')
+def open_file():
+    filepath = request.args.get('path')
+    if filepath:
+        filepath = clean_local_path(filepath)
+        
+    if not filepath or not os.path.exists(filepath):
+        return jsonify({'error': 'File not found'}), 404
+        
+    try:
+        # Open file using OS default application
+        open_path_with_os(filepath)
+        return jsonify({'success': True})
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+
+@app.route('/api/open-outputs-folder')
+def open_outputs_folder():
+    try:
+        open_path_with_os(OUTPUTS_DIR)
+        return jsonify({'success': True})
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+
+def open_path_with_os(target_path):
+    """Open a file or folder with the OS default handler.
+
+    Uses an argument list (never a shell string) so that paths containing
+    quotes or shell metacharacters cannot be interpreted as commands.
+    """
+    import subprocess
+    if sys.platform == 'darwin':
+        subprocess.run(['open', '--', target_path], check=False)
+    elif sys.platform == 'win32':
+        os.startfile(target_path)  # noqa: S606 - Windows-only, no shell involved
+    else:
+        subprocess.run(['xdg-open', target_path], check=False)
+
+
+def open_browser():
+    webbrowser.open_new('http://localhost:5001')
+
+
+if __name__ == '__main__':
+    # Delay opening browser for 1 second to ensure Flask starts first
+    Timer(1.0, open_browser).start()
+    app.run(host='127.0.0.1', port=5001, debug=False)

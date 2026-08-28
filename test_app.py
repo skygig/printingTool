@@ -464,6 +464,100 @@ class TestDocumentGeneratorApp(unittest.TestCase):
         if os.path.exists(mock_xlsx_path):
             os.remove(mock_xlsx_path)
 
+    def test_save_order_per_item_columns(self):
+        """Order Entry writes RMS P.O., order date, need-by date and Vendor P.O. per line.
+
+        These four moved from the order-level form onto each requested-item row,
+        so two lines on one customer P.O. must land in the sheet with their own
+        values rather than sharing the order-level ones.
+        """
+        print("Testing per-item RMS P.O. / dates / Vendor P.O. in /api/save-order...")
+        import openpyxl
+        import app as app_module
+
+        headers = [
+            "Date", "RMS P.O", "Part Received", "Vendor", "Promise date", "Notes",
+            "Vendor Contact", "Recieved Date", "Carrier", "Trackin/Pro#", "L", "W", "H",
+            "Weight", "Inbound Shipping Charges", "Date", "Customer", "Customer P.O",
+            "RMS Invoice #", "Ship To", "Line #", "HS code", "Shipped", "Invoice Status",
+            "L", "W", "H", "Weight", "Carrier", "Tracking/ Pro#",
+            "Crating/ Handling charges", "Ship out Charges", "Customer contact", "Notes",
+        ]
+        wb = openpyxl.Workbook()
+        sheet = wb.active
+        sheet.title = "Main"
+        for i, h in enumerate(headers, 1):
+            sheet.cell(row=1, column=i, value=h)
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "test_oe_columns.xlsx")
+        wb.save(path)
+
+        old_path, old_name = app_module.CURRENT_DB_PATH, app_module.CURRENT_DB_NAME
+        old_sheet, old_header = app_module.CURRENT_SHEET, app_module.CURRENT_HEADER_ROW
+        app_module.CURRENT_DB_PATH = path
+        app_module.CURRENT_DB_NAME = "test_oe_columns.xlsx"
+        app_module.CURRENT_SHEET = "Main"
+        app_module.CURRENT_HEADER_ROW = 1
+
+        try:
+            payload = {
+                'customer': 'GE',
+                'customer_po': 'PO-UNIT-1',
+                'rms_po': '',
+                'inbound_date': '',
+                'promise_date': '',
+                'items': [
+                    {'line_num': '1', 'part_received': 'QTY 2 PN L-225',
+                     'rms_po': '9781', 'vendor_po': 'VPO-4471',
+                     'rms_order_date': '08/26/2026', 'rms_need_by_date': '09/10/2026'},
+                    {'line_num': '2', 'part_received': 'QTY 1 PN CV-880',
+                     'rms_po': '9782', 'vendor_po': 'VPO-4472',
+                     'rms_order_date': '08/27/2026', 'rms_need_by_date': '09/15/2026'},
+                ],
+            }
+            response = self.app.post('/api/save-order', data=json.dumps(payload),
+                                     content_type='application/json')
+            self.assertEqual(response.status_code, 200)
+            self.assertTrue(json.loads(response.data)['success'])
+
+            wb2 = openpyxl.load_workbook(path)
+            s2 = wb2["Main"]
+            hdr = [s2.cell(row=1, column=c).value for c in range(1, s2.max_column + 1)]
+            vpo_col = next((i for i, h in enumerate(hdr, 1)
+                            if h and 'vendor p.o' in str(h).lower()), None)
+            self.assertIsNotNone(vpo_col, "a Vendor P.O column should have been appended")
+            self.assertEqual(vpo_col, 35, "Vendor P.O must be appended, never inserted mid-sheet")
+
+            expected = [
+                ('08/26/2026', '9781', '09/10/2026', 'VPO-4471'),
+                ('08/27/2026', '9782', '09/15/2026', 'VPO-4472'),
+            ]
+            for offset, (order_date, rms_po, need_by, vendor_po) in enumerate(expected):
+                r = 2 + offset
+                self.assertEqual(str(s2.cell(row=r, column=1).value), order_date)   # A Date
+                self.assertEqual(str(s2.cell(row=r, column=2).value), rms_po)       # B RMS P.O
+                self.assertEqual(str(s2.cell(row=r, column=5).value), need_by)      # E Promise date
+                self.assertEqual(str(s2.cell(row=r, column=vpo_col).value), vendor_po)
+            wb2.close()
+
+            # And the new column must not break the optimistic-lock hash.
+            records = app_module.parse_excel_database(path, "Main", 1)
+            self.assertEqual(len(records), 2)
+            wb3 = openpyxl.load_workbook(path)
+            s3 = wb3["Main"]
+            b_i, p_i, r_i = app_module.ensure_receiving_headers_excel(s3, 1)
+            for rec in records:
+                current = app_module.get_excel_row_record(s3, rec['row_id'], b_i, p_i, r_i, 1)
+                self.assertEqual(rec['row_hash'], app_module.calculate_record_hash(current),
+                                 "vendor_po must hash identically on both sides")
+                self.assertTrue(current['vendor_po'].startswith('VPO-'))
+            wb3.close()
+            print("  Per-item Order Entry columns verified.")
+        finally:
+            app_module.CURRENT_DB_PATH, app_module.CURRENT_DB_NAME = old_path, old_name
+            app_module.CURRENT_SHEET, app_module.CURRENT_HEADER_ROW = old_sheet, old_header
+            if os.path.exists(path):
+                os.remove(path)
+
     def test_row_hash_matches_after_payment_data(self):
         """A row carrying payment data must still hash identically on both sides.
 

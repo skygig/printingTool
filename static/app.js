@@ -407,28 +407,86 @@ const inputOutboundH = document.getElementById('outbound_h');
 const inputCarrier = document.getElementById('outbound_carrier');
 const inputCarrierOther = document.getElementById('outbound_carrier_other');
 
-function getEffectiveCarrierValue() {
-    if (!inputCarrier) return '';
-    const selVal = inputCarrier.value.trim();
-    if (selVal === 'Others' || selVal === 'Other') {
-        return inputCarrierOther ? (inputCarrierOther.value.trim() || 'Others') : 'Others';
+// --- Carrier / courier dropdowns -------------------------------------------
+// Shipping and Receiving both use a fixed list plus a free-text "Others" box.
+// The behaviour lives here once so the two cannot drift apart.
+
+function isOtherCarrier(value) {
+    const v = (value || '').trim().toLowerCase();
+    return v === 'others' || v === 'other';
+}
+
+/** The value to save: the picked option, or whatever was typed under Others. */
+function carrierEffectiveValue(selectEl, otherEl) {
+    if (!selectEl) return '';
+    const selVal = selectEl.value.trim();
+    if (isOtherCarrier(selVal)) {
+        return otherEl ? (otherEl.value.trim() || 'Others') : 'Others';
     }
     return selVal;
 }
 
-if (inputCarrier && inputCarrierOther) {
-    inputCarrier.addEventListener('change', () => {
-        if (inputCarrier.value === 'Others' || inputCarrier.value === 'Other') {
-            inputCarrierOther.classList.remove('hidden');
-            inputCarrierOther.style.display = 'block';
-            inputCarrierOther.focus();
-        } else {
-            inputCarrierOther.classList.add('hidden');
-            inputCarrierOther.style.display = 'none';
-            inputCarrierOther.value = '';
-        }
+function showCarrierOther(otherEl, show, focus = false) {
+    if (!otherEl) return;
+    if (show) {
+        otherEl.classList.remove('hidden');
+        otherEl.style.display = 'block';
+        if (focus) otherEl.focus();
+    } else {
+        otherEl.classList.add('hidden');
+        otherEl.style.display = 'none';
+        otherEl.value = '';
+    }
+}
+
+/** Show or hide the free-text box as the selection changes. */
+function wireCarrierSelect(selectEl, otherEl) {
+    if (!selectEl || !otherEl) return;
+    selectEl.addEventListener('change', () => {
+        showCarrierOther(otherEl, isOtherCarrier(selectEl.value), true);
     });
 }
+
+/**
+ * Load a stored value into the dropdown. Anything not in the list (a freight
+ * carrier, "CPU", a pickup note) selects Others and keeps its original text, so
+ * converting these fields from free text to a dropdown loses nothing.
+ */
+function setCarrierValue(selectEl, otherEl, rawValue) {
+    if (!selectEl) return;
+    const raw = (rawValue || '').trim();
+    if (!raw) {
+        selectEl.value = '';
+        showCarrierOther(otherEl, false);
+        return;
+    }
+    const match = Array.from(selectEl.options)
+        .map(o => o.value)
+        .find(opt => opt && !isOtherCarrier(opt) && opt.toLowerCase() === raw.toLowerCase());
+    if (match) {
+        selectEl.value = match;
+        showCarrierOther(otherEl, false);
+    } else {
+        selectEl.value = 'Others';
+        showCarrierOther(otherEl, true);
+        if (otherEl) otherEl.value = isOtherCarrier(raw) ? '' : raw;
+    }
+}
+
+function getEffectiveCarrierValue() {
+    return carrierEffectiveValue(inputCarrier, inputCarrierOther);
+}
+
+wireCarrierSelect(inputCarrier, inputCarrierOther);
+
+const inputRecCourier = document.getElementById('rec-courier');
+const inputRecCourierOther = document.getElementById('rec-courier-other');
+
+function getEffectiveRecCourierValue() {
+    return carrierEffectiveValue(inputRecCourier, inputRecCourierOther);
+}
+
+wireCarrierSelect(inputRecCourier, inputRecCourierOther);
 const inputOutboundTracking = document.getElementById('outbound_tracking');
 const txtSoldTo = document.getElementById('sold_to_address');
 const txtShipTo = document.getElementById('ship_to_address');
@@ -1654,36 +1712,8 @@ function selectRow(record, trElement) {
 
     renderBoxInputsUI('shipping', numBoxes, weightsVal, lVal, wVal, hVal);
     
-    // Pre-fill Carrier (Dropdown & Other Input)
-    if (inputCarrier) {
-        const rawCarrier = (record.outbound_carrier || '').trim();
-        if (rawCarrier) {
-            const options = Array.from(inputCarrier.options).map(o => o.value);
-            const matchedOption = options.find(opt => opt.toLowerCase() === rawCarrier.toLowerCase() && opt.toLowerCase() !== 'others');
-            if (matchedOption) {
-                inputCarrier.value = matchedOption;
-                if (inputCarrierOther) {
-                    inputCarrierOther.value = '';
-                    inputCarrierOther.classList.add('hidden');
-                    inputCarrierOther.style.display = 'none';
-                }
-            } else {
-                inputCarrier.value = 'Others';
-                if (inputCarrierOther) {
-                    inputCarrierOther.value = rawCarrier.toLowerCase() === 'others' ? '' : rawCarrier;
-                    inputCarrierOther.classList.remove('hidden');
-                    inputCarrierOther.style.display = 'block';
-                }
-            }
-        } else {
-            inputCarrier.value = '';
-            if (inputCarrierOther) {
-                inputCarrierOther.value = '';
-                inputCarrierOther.classList.add('hidden');
-                inputCarrierOther.style.display = 'none';
-            }
-        }
-    }
+    // Pre-fill Carrier (dropdown + free-text Others box)
+    setCarrierValue(inputCarrier, inputCarrierOther, record.outbound_carrier);
     if (inputOutboundTracking) {
         inputOutboundTracking.value = record.outbound_tracking || '';
     }
@@ -2638,8 +2668,11 @@ function renderOeItemRow(lineNum, data = {}) {
     
     tr.innerHTML = `
         <td class="item-line-num" style="text-align: center; font-weight: 600; color: var(--primary-color);">${lineNum}</td>
+        <td><input type="text" class="oe-item-rms-po" value="${escapeAttr(data.rms_po || '')}" placeholder="e.g. 9679"></td>
+        <td><input type="text" class="oe-item-vendor-po" value="${escapeAttr(data.vendor_po || '')}" placeholder="Vendor P.O."></td>
+        <td><input type="text" class="oe-item-rms-order-date" value="${escapeAttr(data.rms_order_date || '')}" placeholder="MM/DD/YYYY"></td>
+        <td><input type="text" class="oe-item-rms-need-by-date" value="${escapeAttr(data.rms_need_by_date || '')}" placeholder="MM/DD/YYYY"></td>
         <td><input type="text" class="item-part-no" value="${escapeAttr(data.part_no || '')}" placeholder="—"></td>
-        <td><input type="text" class="item-product-name" value="${escapeAttr(data.product_name || '')}" placeholder="—"></td>
         <td><input type="text" class="item-desc" value="${escapeAttr(data.desc || '')}" placeholder="—"></td>
         <td><input type="number" class="item-qty" value="${escapeAttr(data.qty || '1')}" min="1" style="text-align: center;"></td>
         <td class="oe-hs-code-col ${isJords ? '' : 'hidden'}"><input type="text" class="item-hs-code" value="${escapeAttr(hsValue)}" placeholder="HS Code"></td>
@@ -2663,6 +2696,22 @@ function addOeItemRow(data = {}) {
     if (!tbody) return;
     const currentRows = tbody.querySelectorAll('.oe-item-row');
     const lineNum = currentRows.length + 1;
+    // Carry the previous line's RMS P.O. and dates forward: most orders put
+    // several lines on one RMS P.O., and retyping it each time invites typos.
+    if (currentRows.length > 0) {
+        const prev = currentRows[currentRows.length - 1];
+        const carry = (sel, key) => {
+            if (data[key] === undefined) {
+                const el = prev.querySelector(sel);
+                if (el && el.value.trim()) data[key] = el.value.trim();
+            }
+        };
+        carry('.oe-item-rms-po', 'rms_po');
+        carry('.oe-item-rms-order-date', 'rms_order_date');
+        carry('.oe-item-rms-need-by-date', 'rms_need_by_date');
+    } else if (data.rms_order_date === undefined) {
+        data.rms_order_date = getFormattedToday();
+    }
     const rowEl = renderOeItemRow(lineNum, data);
     tbody.appendChild(rowEl);
     reindexOeItems();
@@ -3092,10 +3141,13 @@ function handleOrderEntrySubmit(e) {
     // Collect common order entry fields
     const commonOrderData = {
         inbound_date: getOeVal('oe-inbound-date') || receivedDateVal,
-        rms_po: getOeVal('oe-rms-po'),
+        // RMS P.O. now lives on each requested-item row, not on the form.
+        rms_po: '',
         vendor: getOeVal('oe-vendor'),
         promise_date: getOeVal('oe-need-by-date') || getOeVal('oe-promise-date'),
-        inbound_notes: getOeVal('oe-inbound-notes'),
+        // Order Entry has a single Notes box now, in Customer Details, which is
+        // read below as outbound_notes.
+        inbound_notes: '',
         vendor_contact: getOeVal('oe-vendor-contact'),
         received_date: receivedDateVal,
         inbound_carrier: getOeVal('oe-inbound-carrier'),
@@ -3131,8 +3183,11 @@ function handleOrderEntrySubmit(e) {
     
     itemRows.forEach((row, idx) => {
         const lineNum = String(idx + 1);
+        const itemRmsPo = row.querySelector('.oe-item-rms-po')?.value.trim() || '';
+        const itemVendorPo = row.querySelector('.oe-item-vendor-po')?.value.trim() || '';
+        const itemOrderDate = row.querySelector('.oe-item-rms-order-date')?.value.trim() || '';
+        const itemNeedByDate = row.querySelector('.oe-item-rms-need-by-date')?.value.trim() || '';
         const partNo = row.querySelector('.item-part-no')?.value.trim() || '';
-        const productName = row.querySelector('.item-product-name')?.value.trim() || '';
         const desc = row.querySelector('.item-desc')?.value.trim() || '';
         const qty = row.querySelector('.item-qty')?.value.trim() || '1';
         const itemHsCode = isJords ? (row.querySelector('.item-hs-code')?.value.trim() || '') : '';
@@ -3144,7 +3199,6 @@ function handleOrderEntrySubmit(e) {
         if (qty) parts.push(`QTY ${qty}`);
         if (partNo) parts.push(`PN ${partNo}`);
         const descBits = [
-            productName,
             desc,
             manufacturer ? `MFR: ${manufacturer}` : '',
             itemVendor ? `VENDOR: ${itemVendor}` : '',
@@ -3157,13 +3211,18 @@ function handleOrderEntrySubmit(e) {
         items.push({
             line_num: lineNum,
             part_received: partReceivedVal,
-            hs_code: itemHsCode
+            hs_code: itemHsCode,
+            rms_po: itemRmsPo,
+            vendor_po: itemVendorPo,
+            rms_order_date: itemOrderDate,
+            rms_need_by_date: itemNeedByDate
         });
 
         rawItemsForEmail.push({
             line_num: lineNum,
+            rms_po: itemRmsPo,
+            vendor_po: itemVendorPo,
             part_no: partNo,
-            product_name: productName,
             desc: desc,
             qty: qty,
             hs_code: itemHsCode,
@@ -3176,6 +3235,30 @@ function handleOrderEntrySubmit(e) {
     if (isJords && items.length > 0) {
         commonOrderData.hs_code = items[0].hs_code || '';
     }
+
+    // RMS P.O. used to be a required field on the form. It is now per line, so
+    // check every row rather than silently writing rows with no RMS P.O.
+    const missingRmsPo = items
+        .map((it, i) => (it.rms_po ? null : i + 1))
+        .filter(Boolean);
+    if (missingRmsPo.length > 0) {
+        saveBtn.disabled = false;
+        saveBtn.innerHTML = originalText;
+        document.querySelectorAll('#oe-items-tbody .oe-item-row').forEach((row, i) => {
+            const el = row.querySelector('.oe-item-rms-po');
+            if (el) el.classList.toggle('input-error', !items[i] || !items[i].rms_po);
+        });
+        const which = missingRmsPo.join(', ');
+        showToast(
+            'RMS P.O. Required',
+            `Enter an RMS P.O. for ${missingRmsPo.length > 1 ? 'lines' : 'line'} ${which} before saving.`,
+            null, true);
+        const firstBad = document.querySelector('#oe-items-tbody .oe-item-rms-po.input-error');
+        if (firstBad) { firstBad.scrollIntoView({ behavior: 'smooth', block: 'center' }); firstBad.focus(); }
+        return;
+    }
+    document.querySelectorAll('#oe-items-tbody .oe-item-rms-po')
+        .forEach(el => el.classList.remove('input-error'));
 
     const payload = {
         ...commonOrderData,
@@ -3562,7 +3645,7 @@ function handleReceiveAction() {
     // Reset/Pre-fill fields from the first selected record
     const firstRec = activeReceivingRecords[0];
     document.getElementById('rec-date').value = firstRec.received_date || getFormattedToday();
-    document.getElementById('rec-courier').value = firstRec.inbound_carrier || '';
+    setCarrierValue(inputRecCourier, inputRecCourierOther, firstRec.inbound_carrier);
     document.getElementById('rec-tracking').value = firstRec.inbound_tracking || '';
     const recBoxesEl = document.getElementById('rec-boxes');
     const recNumBoxes = parseInt(firstRec.no_of_boxes) || 1;
@@ -3977,7 +4060,7 @@ function handleReceivingSave(e) {
     saveBtn.innerHTML = `<span class="btn-icon">⏳</span> Saving...`;
     
     const dateVal = document.getElementById('rec-date').value.trim();
-    const courierVal = document.getElementById('rec-courier').value.trim();
+    const courierVal = getEffectiveRecCourierValue();
     const trackingVal = document.getElementById('rec-tracking').value.trim();
     
     // Read box weights & dimensions

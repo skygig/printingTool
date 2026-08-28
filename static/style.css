@@ -1095,7 +1095,10 @@ body.light-theme .page-tab.active {
 .requested-items-table {
     width: 100%;
     border-collapse: collapse;
-    min-width: 900px;
+    /* RMS P.O., Vendor P.O. and the two RMS dates sit on each line. Below this
+       the container scrolls sideways rather than squeezing Part No and
+       Description down to a few visible characters. */
+    min-width: 1300px;
 }
 
 .requested-items-table th {

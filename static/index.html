@@ -750,7 +750,21 @@
 
                 <div class="form-group">
                   <label for="rec-courier">Courier</label>
-                  <input type="text" id="rec-courier" placeholder="e.g. UPS" />
+                  <select id="rec-courier">
+                    <option value="">Select Courier</option>
+                    <option value="FedEx">FedEx</option>
+                    <option value="DHL">DHL</option>
+                    <option value="UPS">UPS</option>
+                    <option value="Shippo">Shippo</option>
+                    <option value="Others">Others</option>
+                  </select>
+                  <input
+                    type="text"
+                    id="rec-courier-other"
+                    class="hidden"
+                    placeholder="Enter Courier Name"
+                    style="margin-top: 8px;"
+                  />
                 </div>
 
                 <div class="form-group span-2" style="position: relative">
@@ -1007,9 +1021,9 @@
           </div>
 
           <form id="order-entry-form" class="order-form">
-            <!-- Section 1: Customer Details -->
+            <!-- Customer Details -->
             <div class="form-group span-full">
-              <h3 class="form-section-title">1. Customer Details</h3>
+              <h3 class="form-section-title">Customer Details</h3>
             </div>
             <div class="form-grid-4">
               <div class="form-group">
@@ -1094,19 +1108,22 @@
                   <thead>
                     <tr>
                       <th style="text-align: center; width: 40px">#</th>
-                      <th style="text-align: left">PART NO</th>
-                      <th style="text-align: left">PRODUCT NAME</th>
-                      <th style="text-align: left">DESCRIPTION</th>
-                      <th style="text-align: center; width: 70px">QTY</th>
+                      <th style="text-align: left; width: 96px">RMS P.O. *</th>
+                      <th style="text-align: left; width: 110px">VENDOR P.O.</th>
+                      <th style="text-align: left; width: 112px">RMS ORDER DATE</th>
+                      <th style="text-align: left; width: 112px">RMS NEED BY DATE</th>
+                      <th style="text-align: left; width: 112px">PART NO</th>
+                      <th style="text-align: left; width: 262px">DESCRIPTION</th>
+                      <th style="text-align: center; width: 64px">QTY</th>
                       <th
                         class="oe-hs-code-col hidden"
-                        style="text-align: left"
+                        style="text-align: left; width: 120px"
                       >
                         HS CODE
                       </th>
-                      <th style="text-align: left">MANUFACTURER</th>
-                      <th style="text-align: left">VENDORS</th>
-                      <th style="text-align: left">NOTES</th>
+                      <th style="text-align: left; width: 124px">MANUFACTURER</th>
+                      <th style="text-align: left; width: 118px">VENDORS</th>
+                      <th style="text-align: left; width: 120px">NOTES</th>
                       <th style="text-align: center; width: 40px"></th>
                     </tr>
                   </thead>
@@ -1117,31 +1134,7 @@
               </div>
             </div>
 
-            <!-- Section 2: Other Details -->
-            <div class="form-group span-full" style="margin-top: 16px">
-              <h3 class="form-section-title">2. Other Details</h3>
-            </div>
-            <div class="form-grid-4">
-              <div class="form-group span-2">
-                <label for="oe-rms-po">RMS P.O. *</label>
-                <input
-                  type="text"
-                  id="oe-rms-po"
-                  placeholder="e.g. 9679"
-                  required
-                />
-              </div>
-              <div class="form-group span-4">
-                <label for="oe-inbound-notes">Notes</label>
-                <textarea
-                  id="oe-inbound-notes"
-                  rows="2"
-                  placeholder="Any additional notes..."
-                ></textarea>
-              </div>
-            </div>
-
-            <!-- Actions -->
+<!-- Actions -->
             <div class="form-actions span-full" style="margin-top: 24px">
               <button
                 type="button"

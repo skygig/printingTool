@@ -185,7 +185,8 @@ def calculate_record_hash(rec):
         'outbound_w', 'outbound_h', 'outbound_weight', 'outbound_carrier', 'outbound_tracking',
         'crating_charges', 'shipping_charges', 'customer_contact', 'outbound_notes',
         'no_of_boxes', 'photo', 'report',
-        'payment_type', 'payment_reference', 'payment_date', 'payment_mode'
+        'payment_type', 'payment_reference', 'payment_date', 'payment_mode',
+        'vendor_po'
     ]
     content = "|".join(str(rec.get(k, "")).strip() for k in keys)
     import hashlib
@@ -337,6 +338,7 @@ def get_excel_row_record(sheet, row_idx, boxes_col_idx, photo_col_idx, report_co
         ('payment_reference', ("payment reference", "payment_reference", "payment ref", "payment_ref", "pay ref")),
         ('payment_date', ("payment date", "payment_date", "pay date")),
         ('payment_mode', ("payment mode", "payment_mode", "pay mode")),
+        ('vendor_po', ("vendor p.o", "vendor po", "vendor_po")),
     ):
         col = find_header_col(sheet, header_row_idx, needles)
         rec[key] = read_cell_text(sheet, row_idx, col) if col != -1 else ""
@@ -389,6 +391,7 @@ def parse_excel_database(file_path, sheet_name=None, header_row=1):
         pay_ref_idx = next((i for i, h in enumerate(headers_clean) if "payment reference" in h or "payment_reference" in h or "payment ref" in h or "payment_ref" in h or "pay ref" in h), -1)
         pay_date_idx = next((i for i, h in enumerate(headers_clean) if "payment date" in h or "payment_date" in h or "pay date" in h), -1)
         pay_mode_idx = next((i for i, h in enumerate(headers_clean) if "payment mode" in h or "payment_mode" in h or "pay mode" in h), -1)
+        vendor_po_idx = next((i for i, h in enumerate(headers_clean) if "vendor p.o" in h or "vendor po" in h or "vendor_po" in h), -1)
         
         consecutive_empty_count = 0
         
@@ -420,7 +423,7 @@ def parse_excel_database(file_path, sheet_name=None, header_row=1):
             if any("cancelled" in cell.lower() for cell in row):
                 continue
                 
-            max_len = max(34, boxes_idx + 1, photo_idx + 1, report_idx + 1, captures_idx + 1, receiving_docs_idx + 1, inv_date_idx + 1, inv_num_idx + 1, pay_type_idx + 1, pay_ref_idx + 1, pay_date_idx + 1, pay_mode_idx + 1)
+            max_len = max(34, boxes_idx + 1, photo_idx + 1, report_idx + 1, captures_idx + 1, receiving_docs_idx + 1, inv_date_idx + 1, inv_num_idx + 1, pay_type_idx + 1, pay_ref_idx + 1, pay_date_idx + 1, pay_mode_idx + 1, vendor_po_idx + 1)
             if len(row) < max_len:
                 row = row + [""] * (max_len - len(row))
                 
@@ -471,6 +474,7 @@ def parse_excel_database(file_path, sheet_name=None, header_row=1):
                 'payment_reference': row[pay_ref_idx].strip() if pay_ref_idx != -1 and len(row) > pay_ref_idx else "",
                 'payment_date': row[pay_date_idx].strip() if pay_date_idx != -1 and len(row) > pay_date_idx else "",
                 'payment_mode': row[pay_mode_idx].strip() if pay_mode_idx != -1 and len(row) > pay_mode_idx else "",
+                'vendor_po': row[vendor_po_idx].strip() if vendor_po_idx != -1 and len(row) > vendor_po_idx else "",
             }
             record['row_hash'] = calculate_record_hash(record)
             
@@ -1021,9 +1025,22 @@ def save_order():
             # Numeric column 1-based indices: L, W, H, Weight, Charges
             numeric_cols = {11, 12, 13, 14, 15, 25, 26, 27, 28, 31, 32}
 
+            # Vendor P.O. is not one of the 34 fixed columns, so locate (or add)
+            # it once before the loop.
+            vendor_po_col = None
+            if any(str(it.get('vendor_po') or '').strip() for it in items):
+                vendor_po_col = ensure_vendor_po_header_excel(sheet, CURRENT_HEADER_ROW)
+
             for item in items:
                 line_num = str(item.get('line_num', '')).strip()
                 part_received = str(item.get('part_received', '')).strip()
+
+                def item_field(key, fallback_key=None):
+                    """Per-item value, falling back to the order-level field."""
+                    v = item.get(key)
+                    if v is not None and str(v).strip() != '':
+                        return str(v).strip()
+                    return field(fallback_key) if fallback_key else ''
                 
                 def field(key):
                     """Read a request field as a trimmed string, tolerating null/numbers."""
@@ -1031,11 +1048,14 @@ def save_order():
                     return '' if v is None else str(v).strip()
 
                 row_data = [
-                    field('inbound_date'),
-                    field('rms_po'),
+                    # Col A "Date"  -> the line's RMS Order Date
+                    item_field('rms_order_date', 'inbound_date'),
+                    # Col B "RMS P.O" -> the line's RMS P.O.
+                    item_field('rms_po', 'rms_po'),
                     part_received,
                     field('vendor'),
-                    field('promise_date'),
+                    # Col E "Promise date" -> the line's RMS Need by Date
+                    item_field('rms_need_by_date', 'promise_date'),
                     field('inbound_notes'),
                     field('vendor_contact'),
                     field('received_date'),
@@ -1070,6 +1090,11 @@ def save_order():
                 for col_idx, val in enumerate(row_data, 1):
                     is_num = col_idx in numeric_cols
                     sheet.cell(row=next_row, column=col_idx, value=cast_val(val, is_numeric=is_num))
+
+                if vendor_po_col:
+                    sheet.cell(row=next_row, column=vendor_po_col,
+                               value=cast_val(item.get('vendor_po')))
+
                 next_row += 1
                 
             try:
@@ -1383,6 +1408,24 @@ def ensure_payment_mode_header_excel(sheet, header_row_idx):
     return idx
 
 
+def ensure_vendor_po_header_excel(sheet, header_row_idx):
+    max_col = sheet.max_column
+    headers = [sheet.cell(row=header_row_idx, column=c).value for c in range(1, max_col + 1)]
+    headers_clean = [str(h).strip().lower() if h is not None else "" for h in headers]
+
+    idx = -1
+    for i, h in enumerate(headers_clean):
+        if "vendor p.o" in h or "vendor po" in h or "vendor_po" in h:
+            idx = i + 1
+            break
+
+    if idx == -1:
+        new_col = len(headers) + 1
+        sheet.cell(row=header_row_idx, column=new_col, value="Vendor P.O")
+        idx = new_col
+
+    return idx
+
 def update_excel_records(file_path, sheet_name, header_row_idx, updates):
     wb = openpyxl.load_workbook(file_path)
     if not sheet_name or sheet_name not in wb.sheetnames:
@@ -1479,6 +1522,9 @@ def update_excel_records(file_path, sheet_name, header_row_idx, updates):
         if 'payment_mode' in update:
             pm_col = ensure_payment_mode_header_excel(sheet, header_row_idx)
             sheet.cell(row=row_id, column=pm_col, value=cast_val(update['payment_mode']))
+        if 'vendor_po' in update:
+            vpo_col = ensure_vendor_po_header_excel(sheet, header_row_idx)
+            sheet.cell(row=row_id, column=vpo_col, value=cast_val(update['vendor_po']))
 
         # Outbound / shipping / order entry fields
         if 'part_received' in update:
@@ -1644,7 +1690,6 @@ def send_email_route():
         
         for idx, item in enumerate(items, 1):
             part_no = item.get('part_no', '').strip() or "N/A"
-            prod_name = item.get('product_name', '').strip() or "N/A"
             desc = item.get('desc', '').strip() or "N/A"
             qty = str(item.get('qty', '1')).strip()
             mfr = item.get('manufacturer', '').strip() or "N/A"
@@ -1654,13 +1699,12 @@ def send_email_route():
             <tr style="background-color: {bg_color}; color: #1f2937;">
               <td style="padding: 10px; text-align: center; border: 1px solid #e2e8f0; font-weight: bold;">{idx}</td>
               <td style="padding: 10px; border: 1px solid #e2e8f0;">{html_escape(part_no)}</td>
-              <td style="padding: 10px; border: 1px solid #e2e8f0;">{html_escape(prod_name)}</td>
               <td style="padding: 10px; border: 1px solid #e2e8f0;">{html_escape(desc)}</td>
               <td style="padding: 10px; text-align: center; border: 1px solid #e2e8f0; font-weight: bold;">{html_escape(qty)}</td>
               <td style="padding: 10px; border: 1px solid #e2e8f0;">{html_escape(mfr)}</td>
             </tr>
             """
-            item_text_lines.append(f"{idx}. Part No: {part_no} | Product: {prod_name} | Desc: {desc} | QTY: {qty} | MFR: {mfr}")
+            item_text_lines.append(f"{idx}. Part No: {part_no} | Desc: {desc} | QTY: {qty} | MFR: {mfr}")
 
         items_text_str = "\n".join(item_text_lines) if item_text_lines else "No items listed."
         
@@ -1719,7 +1763,6 @@ def send_email_route():
           <tr style="background-color: #cbd5e1; color: #1e293b;">
             <th style="padding: 10px; text-align: center; border: 1px solid #94a3b8; width: 35px;">#</th>
             <th style="padding: 10px; text-align: left; border: 1px solid #94a3b8;">Part No</th>
-            <th style="padding: 10px; text-align: left; border: 1px solid #94a3b8;">Product Name</th>
             <th style="padding: 10px; text-align: left; border: 1px solid #94a3b8;">Description</th>
             <th style="padding: 10px; text-align: center; border: 1px solid #94a3b8; width: 45px;">QTY</th>
             <th style="padding: 10px; text-align: left; border: 1px solid #94a3b8;">Manufacturer</th>
