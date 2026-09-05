@@ -658,6 +658,29 @@ class TestDocumentGeneratorApp(unittest.TestCase):
         self.assertIn('Queued. Thank you.', res_data['response'])
         print("  /api/send-email success flow verified.")
 
+        # Test acknowledgement email flow
+        mock_urlopen.side_effect = None
+        mock_urlopen.return_value = mock_response
+        ack_payload = {
+            'customer_email': 'buyer@client.com',
+            'email_type': 'acknowledgement',
+            'customer_po': 'PO-98765',
+            'customer': 'Acme Corp',
+            'items': [
+                {'part_no': 'ABC-123', 'desc': 'Test Part', 'qty': '10', 'manufacturer': 'RMS'}
+            ]
+        }
+        ack_response = self.app.post(
+            '/api/send-email',
+            data=json.dumps(ack_payload),
+            content_type='application/json'
+        )
+        self.assertEqual(ack_response.status_code, 200)
+        ack_data = json.loads(ack_response.data)
+        self.assertTrue(ack_data['success'])
+        self.assertIn('Acknowledgement email sent successfully', ack_data['message'])
+        print("  /api/send-email acknowledgement email flow verified.")
+
         # Test error handling when Mailgun fails
         mock_urlopen.side_effect = Exception("Mailgun connection error")
         response = self.app.post(

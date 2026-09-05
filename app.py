@@ -1802,8 +1802,10 @@ def send_email_route():
         }
         
         customer_subject = f"Order Acknowledgement - Customer P.O. #{customer_po}"
+        default_sender = f"RMS Team <orders@{domain}>" if not domain.startswith("sandbox") else f"Mailgun Sandbox <postmaster@{domain}>"
+        mail_sender = os.environ.get('MAILGUN_FROM_EMAIL', '').strip() or default_sender
         post_data_customer = {
-            "from": f"Mailgun Sandbox <postmaster@{domain}>",
+            "from": mail_sender,
             "to": customer_email_to,
             "subject": customer_subject,
             "text": body,
@@ -1948,9 +1950,11 @@ def send_email_route():
     }
     
     # 1. Send to Customer(s)
+    default_sender = f"RMS Team <orders@{domain}>" if not domain.startswith("sandbox") else f"Mailgun Sandbox <postmaster@{domain}>"
+    mail_sender = os.environ.get('MAILGUN_FROM_EMAIL', '').strip() or default_sender
     customer_subject = f"Shipment Notification - RMS P.O. #{rms_po} / Customer P.O. #{customer_po}"
     post_data_customer = {
-        "from": f"Mailgun Sandbox <postmaster@{domain}>",
+        "from": mail_sender,
         "to": customer_email_to,
         "subject": customer_subject,
         "text": body,
@@ -1964,7 +1968,7 @@ def send_email_route():
     team_emails = ["rajan@rmsint.net", "sales@rmsint.net"]
     team_to_str = ", ".join(team_emails)
     post_data_team = {
-        "from": f"Mailgun Sandbox <postmaster@{domain}>",
+        "from": mail_sender,
         "to": team_to_str,
         "subject": team_subject,
         "text": body,
