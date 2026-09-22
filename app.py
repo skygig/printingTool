@@ -1435,6 +1435,14 @@ def update_excel_records(file_path, sheet_name, header_row_idx, updates):
         
     boxes_idx, photo_idx, report_idx = ensure_receiving_headers_excel(sheet, header_row_idx)
     
+    # Locate Customer Contact column dynamically or default to 33
+    contact_col = 33
+    for c in range(1, sheet.max_column + 1):
+        h = str(sheet.cell(row=header_row_idx, column=c).value or '').strip().lower()
+        if h in ['customer contact', 'customer_contact', 'customer email', 'contact']:
+            contact_col = c
+            break
+    
     # Helper to clean/cast values for Excel while preserving exact strings for identifiers and dates
     def cast_val(val, is_numeric=False):
         if val is None:
@@ -1553,6 +1561,8 @@ def update_excel_records(file_path, sheet_name, header_row_idx, updates):
             sheet.cell(row=row_id, column=29, value=cast_val(update['outbound_carrier']))
         if 'outbound_tracking' in update:
             sheet.cell(row=row_id, column=30, value=cast_val(update['outbound_tracking']))
+        if 'customer_contact' in update:
+            sheet.cell(row=row_id, column=contact_col).value = cast_val(update['customer_contact'])
         if 'outbound_notes' in update:
             sheet.cell(row=row_id, column=34, value=cast_val(update['outbound_notes']))
             
@@ -1630,7 +1640,7 @@ def update_records():
             if rec:
                 outbound_tr = (rec.get('outbound_tracking') or '').strip()
                 inbound_tr = (rec.get('inbound_tracking') or '').strip()
-                is_shipping_update = any(k in upd for k in ['outbound_tracking', 'shipped_date', 'outbound_carrier', 'ship_to', 'outbound_weight', 'outbound_l', 'outbound_w', 'outbound_h'])
+                is_shipping_update = any(k in upd for k in ['outbound_tracking', 'shipped_date', 'outbound_carrier', 'ship_to', 'outbound_weight', 'outbound_l', 'outbound_w', 'outbound_h', 'customer_contact'])
                 is_receiving_update = any(k in upd for k in ['inbound_tracking', 'received_date', 'inbound_carrier', 'no_of_boxes', 'inbound_weight', 'inbound_l', 'inbound_w', 'inbound_h', 'photo', 'report'])
                 
                 if is_shipping_update and outbound_tr != '':

@@ -1012,7 +1012,8 @@ class TestDocumentGeneratorApp(unittest.TestCase):
             'customer_po': '0012345',
             'inbound_tracking': '001Z9999',
             'hs_code': '8481.80',
-            'outbound_notes': 'Test Outbound Note 12345'
+            'outbound_notes': 'Test Outbound Note 12345',
+            'customer_contact': 'developer.akash8@gmail.com, buyer@ge.com'
         }
 
         update_excel_records(CURRENT_DB_PATH, CURRENT_SHEET, CURRENT_HEADER_ROW, [test_update])
@@ -1024,7 +1025,17 @@ class TestDocumentGeneratorApp(unittest.TestCase):
         self.assertEqual(matched['inbound_tracking'], '001Z9999')
         self.assertEqual(matched['hs_code'], '8481.80')
         self.assertEqual(matched['outbound_notes'], 'Test Outbound Note 12345')
-        print("  outbound_notes and exact string preservation test passed successfully!")
+        self.assertEqual(matched['customer_contact'], 'developer.akash8@gmail.com, buyer@ge.com')
+
+        # Test clearing/updating customer_contact
+        update_excel_records(CURRENT_DB_PATH, CURRENT_SHEET, CURRENT_HEADER_ROW, [{
+            'row_id': r_id,
+            'customer_contact': ''
+        }])
+        cleared_recs = parse_excel_database(CURRENT_DB_PATH, CURRENT_SHEET, CURRENT_HEADER_ROW)
+        matched_cleared = next(r for r in cleared_recs if r['row_id'] == r_id)
+        self.assertEqual(matched_cleared['customer_contact'], '')
+        print("  customer_contact, outbound_notes and exact string preservation test passed successfully!")
 
     def test_multi_box_comma_separated_values(self):
         print("Testing multi-box comma-separated values in Excel update...")

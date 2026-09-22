@@ -1948,6 +1948,13 @@ function handleSaveShippingChanges(e) {
     const carrierVal = getEffectiveCarrierValue();
     const outboundTrackingVal = inputOutboundTracking ? inputOutboundTracking.value.trim() : '';
 
+    // Auto-add any pending text typed in input Customer Email box
+    if (inputCustomerEmail && inputCustomerEmail.value.trim().length > 0) {
+        addCustomerEmail(inputCustomerEmail.value);
+        inputCustomerEmail.value = '';
+    }
+    const customerContactVal = customerEmails.join(', ');
+
     // Read box weights & dimensions
     const boxVals = getBoxInputsValues('shipping');
 
@@ -1984,7 +1991,8 @@ function handleSaveShippingChanges(e) {
             ship_to: shipToVal,
             line_num: lineNumVal,
             hs_code: hsCodeVal,
-            part_received: partReceivedVal
+            part_received: partReceivedVal,
+            customer_contact: customerContactVal
         });
     });
 
