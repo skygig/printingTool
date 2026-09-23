@@ -658,6 +658,55 @@ class TestDocumentGeneratorApp(unittest.TestCase):
         self.assertIn('Queued. Thank you.', res_data['response'])
         print("  /api/send-email success flow verified.")
 
+        # Test multi-box shipment email flow (tabular box details)
+        multi_box_payload = {
+            'customer_email': 'test@customer.com',
+            'record': {
+                'customer_po': 'PO-MULTI-001',
+                'rms_po': '9776',
+                'shipped_date': '08/02/2026',
+                'outbound_date': '04/28/2025',
+                'no_of_boxes': '3',
+                'outbound_weight': '10 LBS, 12 LBS, 15 LBS',
+                'outbound_l': '10, 15, 20',
+                'outbound_w': '8, 9, 10',
+                'outbound_h': '5, 6, 7',
+                'boxes': [
+                    {'box_num': 1, 'weight': '10 LBS', 'l': '10', 'w': '8', 'h': '5'},
+                    {'box_num': 2, 'weight': '12 LBS', 'l': '15', 'w': '9', 'h': '6'},
+                    {'box_num': 3, 'weight': '15 LBS', 'l': '20', 'w': '10', 'h': '7'}
+                ],
+                'outbound_carrier': 'UPS',
+                'outbound_tracking': '1Z999AA10123456784',
+                'customer': 'GE Energy',
+                'part_received': 'QTY 1 HUB 1-1/4'
+            }
+        }
+        response_multi = self.app.post(
+            '/api/send-email',
+            data=json.dumps(multi_box_payload),
+            content_type='application/json'
+        )
+        self.assertEqual(response_multi.status_code, 200)
+        # Verify Mailgun request contains tabular box details
+        req_sent = mock_urlopen.call_args[0][0]
+        data_sent = req_sent.data.decode('utf-8')
+        import urllib.parse
+        parsed_post = urllib.parse.parse_qs(data_sent)
+        html_sent = parsed_post['html'][0]
+        self.assertIn('Box Weights &amp; Dimensions', html_sent)
+        self.assertIn('No. of Boxes', html_sent)
+        self.assertIn('#1', html_sent)
+        self.assertIn('10 LBS', html_sent)
+        self.assertIn('10 x 8 x 5 Inches', html_sent)
+        self.assertIn('#2', html_sent)
+        self.assertIn('12 LBS', html_sent)
+        self.assertIn('15 x 9 x 6 Inches', html_sent)
+        self.assertIn('#3', html_sent)
+        self.assertIn('15 LBS', html_sent)
+        self.assertIn('20 x 10 x 7 Inches', html_sent)
+        print("  /api/send-email multi-box tabular email flow verified.")
+
         # Test acknowledgement email flow
         mock_urlopen.side_effect = None
         mock_urlopen.return_value = mock_response

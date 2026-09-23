@@ -1670,6 +1670,60 @@ def html_escape(value):
     return _html.escape(str(value), quote=True)
 
 
+def extract_box_details(record):
+    """Extract list of box dicts from record, supporting explicit 'boxes' list or comma-separated fields."""
+    boxes = record.get('boxes')
+    if isinstance(boxes, list) and len(boxes) > 0:
+        cleaned = []
+        for idx, b in enumerate(boxes, 1):
+            if isinstance(b, dict):
+                cleaned.append({
+                    'box_num': b.get('box_num') or idx,
+                    'weight': str(b.get('weight') or '').strip(),
+                    'l': str(b.get('l') or '').strip(),
+                    'w': str(b.get('w') or '').strip(),
+                    'h': str(b.get('h') or '').strip(),
+                })
+        if cleaned:
+            return cleaned
+
+    # Fallback to comma-separated fields or single box
+    try:
+        raw_num = str(record.get('no_of_boxes') or '1').strip()
+        num_boxes = int(raw_num) if raw_num.isdigit() else 1
+    except (ValueError, TypeError):
+        num_boxes = 1
+
+    weights_raw = str(record.get('outbound_weight') or record.get('inbound_weight') or '').strip()
+    l_raw = str(record.get('outbound_l') or record.get('inbound_l') or '').strip()
+    w_raw = str(record.get('outbound_w') or record.get('inbound_w') or '').strip()
+    h_raw = str(record.get('outbound_h') or record.get('inbound_h') or '').strip()
+
+    weights = [x.strip() for x in weights_raw.split(',') if x.strip()]
+    ls = [x.strip() for x in l_raw.split(',') if x.strip()]
+    ws = [x.strip() for x in w_raw.split(',') if x.strip()]
+    hs = [x.strip() for x in h_raw.split(',') if x.strip()]
+
+    count = max(num_boxes, len(weights), len(ls), len(ws), len(hs))
+    if count <= 0:
+        count = 1
+
+    cleaned = []
+    for i in range(count):
+        w_val = weights[i] if i < len(weights) else (weights[0] if len(weights) == 1 else '')
+        l_val = ls[i] if i < len(ls) else (ls[0] if len(ls) == 1 else '')
+        w_val_dim = ws[i] if i < len(ws) else (ws[0] if len(ws) == 1 else '')
+        h_val = hs[i] if i < len(hs) else (hs[0] if len(hs) == 1 else '')
+        cleaned.append({
+            'box_num': i + 1,
+            'weight': w_val,
+            'l': l_val,
+            'w': w_val_dim,
+            'h': h_val
+        })
+    return cleaned
+
+
 @app.route('/api/send-email', methods=['POST'])
 def send_email_route():
     data = request.json
@@ -1857,18 +1911,88 @@ def send_email_route():
     rms_po = record.get('rms_po', '').strip() or "N/A"
     shipped_date = record.get('shipped_date', '').strip() or "N/A"
     order_date = record.get('outbound_date', '').strip() or "N/A"
-    weight = record.get('outbound_weight', '').strip() or "N/A"
-    out_l = record.get('outbound_l', '').strip() or "N/A"
-    out_w = record.get('outbound_w', '').strip() or "N/A"
-    out_h = record.get('outbound_h', '').strip() or "N/A"
     carrier = record.get('outbound_carrier', '').strip() or "N/A"
     tracking = record.get('outbound_tracking', '').strip() or "N/A"
     customer_name = record.get('customer', '').strip() or "Valued Customer"
-    
-    dimensions = f"{out_l} x {out_w} x {out_h} Inches"
-    if out_l == "N/A" and out_w == "N/A" and out_h == "N/A":
-        dimensions = "N/A"
-    
+
+    boxes_data = extract_box_details(record)
+    is_multi_box = len(boxes_data) > 1
+
+    if is_multi_box:
+        box_rows_html = ""
+        box_lines_text = []
+        for idx, b in enumerate(boxes_data, 1):
+            b_num = b['box_num']
+            b_w = b['weight'] or 'N/A'
+            b_l = b['l'] or '-'
+            b_w_dim = b['w'] or '-'
+            b_h = b['h'] or '-'
+            dim_str = f"{b_l} x {b_w_dim} x {b_h} Inches" if (b_l != '-' and b_w_dim != '-' and b_h != '-') else "N/A"
+            bg_col = "#ffffff" if idx % 2 != 0 else "#f9fafb"
+            box_rows_html += f"""
+            <tr style="background-color: {bg_col}; color: #1f2937;">
+              <td style="padding: 10px 12px; text-align: center; border: 1px solid #e2e8f0; font-weight: bold;">#{b_num}</td>
+              <td style="padding: 10px 12px; text-align: center; border: 1px solid #e2e8f0;">{html_escape(b_w)}</td>
+              <td style="padding: 10px 12px; text-align: center; border: 1px solid #e2e8f0;">{html_escape(b_l)}</td>
+              <td style="padding: 10px 12px; text-align: center; border: 1px solid #e2e8f0;">{html_escape(b_w_dim)}</td>
+              <td style="padding: 10px 12px; text-align: center; border: 1px solid #e2e8f0;">{html_escape(b_h)}</td>
+              <td style="padding: 10px 12px; text-align: center; border: 1px solid #e2e8f0; font-weight: 500;">{html_escape(dim_str)}</td>
+            </tr>
+            """
+            box_lines_text.append(f"  Box #{b_num}: Weight: {b_w} | Dimensions: {dim_str} (L:{b_l}\", W:{b_w_dim}\", H:{b_h}\")")
+
+        boxes_text_block = "\n".join(box_lines_text)
+
+        box_metadata_html = f"""
+        <tr style="background-color: #f9fafb;">
+          <td style="padding: 12px 16px; text-align: left; border-bottom: 1px solid #eef2f6; font-weight: 600; color: #4b5563; width: 45%; font-size: 14px;">No. of Boxes</td>
+          <td style="padding: 12px 16px; text-align: left; border-bottom: 1px solid #eef2f6; color: #1f2937; font-size: 14px; font-weight: bold;">{len(boxes_data)}</td>
+        </tr>
+        """
+        box_metadata_text = f"No. of Boxes: {len(boxes_data)}\n\nBox Weights & Dimensions:\n{boxes_text_block}"
+
+        boxes_html_section = f"""
+      <div style="margin-top: 25px; margin-bottom: 25px;">
+        <h3 style="font-size: 15px; color: #1f2937; margin: 0 0 12px 0; border-bottom: 2px solid #1a56db; padding-bottom: 6px; display: inline-block;">Box Weights &amp; Dimensions</h3>
+        <table style="width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 13px;">
+          <thead>
+            <tr style="background-color: #f1f5f9; color: #374151;">
+              <th style="padding: 10px 12px; text-align: center; border: 1px solid #e2e8f0; font-weight: 600; width: 60px;">Box #</th>
+              <th style="padding: 10px 12px; text-align: center; border: 1px solid #e2e8f0; font-weight: 600;">Weight (Lbs.)</th>
+              <th style="padding: 10px 12px; text-align: center; border: 1px solid #e2e8f0; font-weight: 600; width: 50px;">L</th>
+              <th style="padding: 10px 12px; text-align: center; border: 1px solid #e2e8f0; font-weight: 600; width: 50px;">W</th>
+              <th style="padding: 10px 12px; text-align: center; border: 1px solid #e2e8f0; font-weight: 600; width: 50px;">H</th>
+              <th style="padding: 10px 12px; text-align: center; border: 1px solid #e2e8f0; font-weight: 600;">Dimensions (LxWxH)</th>
+            </tr>
+          </thead>
+          <tbody>
+            {box_rows_html}
+          </tbody>
+        </table>
+      </div>
+        """
+    else:
+        weight = record.get('outbound_weight', '').strip() or (boxes_data[0]['weight'] if boxes_data else '') or "N/A"
+        out_l = record.get('outbound_l', '').strip() or (boxes_data[0]['l'] if boxes_data else '') or "N/A"
+        out_w = record.get('outbound_w', '').strip() or (boxes_data[0]['w'] if boxes_data else '') or "N/A"
+        out_h = record.get('outbound_h', '').strip() or (boxes_data[0]['h'] if boxes_data else '') or "N/A"
+        dimensions = f"{out_l} x {out_w} x {out_h} Inches"
+        if out_l == "N/A" and out_w == "N/A" and out_h == "N/A":
+            dimensions = "N/A"
+
+        box_metadata_html = f"""
+        <tr style="background-color: #f9fafb;">
+          <td style="padding: 12px 16px; text-align: left; border-bottom: 1px solid #eef2f6; font-weight: 600; color: #4b5563; width: 45%; font-size: 14px;">Weight (Lbs.)</td>
+          <td style="padding: 12px 16px; text-align: left; border-bottom: 1px solid #eef2f6; color: #1f2937; font-size: 14px;">{html_escape(weight)}</td>
+        </tr>
+        <tr style="background-color: #ffffff;">
+          <td style="padding: 12px 16px; text-align: left; border-bottom: 1px solid #eef2f6; font-weight: 600; color: #4b5563; width: 45%; font-size: 14px;">LxWxH (Inches)</td>
+          <td style="padding: 12px 16px; text-align: left; border-bottom: 1px solid #eef2f6; color: #1f2937; font-size: 14px;">{html_escape(dimensions)}</td>
+        </tr>
+        """
+        box_metadata_text = f"Weight (Lbs.): {weight}\nLxWxH (Inches): {dimensions}"
+        boxes_html_section = ""
+
     # Text fallback with only metadata (excluding Line Number)
     body = (
         f"Dear {customer_name},\n\n"
@@ -1876,15 +2000,14 @@ def send_email_route():
         f"Customer P.O.: {customer_po}\n"
         f"Shipping Date: {shipped_date}\n"
         f"Order Date: {order_date}\n"
-        f"Weight (Lbs.): {weight}\n"
-        f"LxWxH (Inches): {dimensions}\n"
+        f"{box_metadata_text}\n"
         f"Carrier: {carrier}\n"
         f"Tracking / Pro #: {tracking}\n\n"
         f"If you have any questions, please feel free to contact us.\n\n"
         f"Best regards,\n"
         f"RMS Team"
     )
-    
+
     # Beautiful HTML table template (excluding Line Number)
     html_body = f"""<!DOCTYPE html>
 <html>
@@ -1914,14 +2037,7 @@ def send_email_route():
           <td style="padding: 12px 16px; text-align: left; border-bottom: 1px solid #eef2f6; font-weight: 600; color: #4b5563; width: 45%; font-size: 14px;">Order Date</td>
           <td style="padding: 12px 16px; text-align: left; border-bottom: 1px solid #eef2f6; color: #1f2937; font-size: 14px;">{html_escape(order_date)}</td>
         </tr>
-        <tr style="background-color: #f9fafb;">
-          <td style="padding: 12px 16px; text-align: left; border-bottom: 1px solid #eef2f6; font-weight: 600; color: #4b5563; width: 45%; font-size: 14px;">Weight (Lbs.)</td>
-          <td style="padding: 12px 16px; text-align: left; border-bottom: 1px solid #eef2f6; color: #1f2937; font-size: 14px;">{html_escape(weight)}</td>
-        </tr>
-        <tr style="background-color: #ffffff;">
-          <td style="padding: 12px 16px; text-align: left; border-bottom: 1px solid #eef2f6; font-weight: 600; color: #4b5563; width: 45%; font-size: 14px;">LxWxH (Inches)</td>
-          <td style="padding: 12px 16px; text-align: left; border-bottom: 1px solid #eef2f6; color: #1f2937; font-size: 14px;">{html_escape(dimensions)}</td>
-        </tr>
+        {box_metadata_html}
         <tr style="background-color: #f9fafb;">
           <td style="padding: 12px 16px; text-align: left; border-bottom: 1px solid #eef2f6; font-weight: 600; color: #4b5563; width: 45%; font-size: 14px;">Carrier</td>
           <td style="padding: 12px 16px; text-align: left; border-bottom: 1px solid #eef2f6; color: #1f2937; font-size: 14px;">{html_escape(carrier)}</td>
@@ -1931,6 +2047,8 @@ def send_email_route():
           <td style="padding: 12px 16px; text-align: left; border-bottom: 1px solid #eef2f6; color: #1f2937; font-size: 14px; font-weight: bold;">{html_escape(tracking)}</td>
         </tr>
       </table>
+
+      {boxes_html_section}
       
       <p style="font-size: 15px; line-height: 1.5; margin: 0 0 20px 0;">If you have any questions, please feel free to contact us.</p>
     </div>

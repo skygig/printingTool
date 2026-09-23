@@ -179,7 +179,10 @@ function getBoxInputsValues(mode) {
             weight: weightVal,
             l: lVal,
             w: wVal,
-            h: hVal
+            h: hVal,
+            boxes: [
+                { box_num: 1, weight: weightVal, l: lVal, w: wVal, h: hVal }
+            ]
         };
     } else {
         const tbody = document.getElementById(mode === 'shipping' ? 'shipping-boxes-tbody' : 'receiving-boxes-tbody');
@@ -187,14 +190,20 @@ function getBoxInputsValues(mode) {
         const lVals = [];
         const wVals = [];
         const hVals = [];
+        const boxes = [];
 
         if (tbody) {
             const rows = tbody.querySelectorAll('tr');
-            rows.forEach(row => {
-                weights.push(row.querySelector('.box-weight-input')?.value.trim() || '');
-                lVals.push(row.querySelector('.box-l-input')?.value.trim() || '');
-                wVals.push(row.querySelector('.box-w-input')?.value.trim() || '');
-                hVals.push(row.querySelector('.box-h-input')?.value.trim() || '');
+            rows.forEach((row, idx) => {
+                const w = row.querySelector('.box-weight-input')?.value.trim() || '';
+                const l = row.querySelector('.box-l-input')?.value.trim() || '';
+                const width = row.querySelector('.box-w-input')?.value.trim() || '';
+                const h = row.querySelector('.box-h-input')?.value.trim() || '';
+                weights.push(w);
+                lVals.push(l);
+                wVals.push(width);
+                hVals.push(h);
+                boxes.push({ box_num: idx + 1, weight: w, l: l, w: width, h: h });
             });
         }
 
@@ -203,7 +212,8 @@ function getBoxInputsValues(mode) {
             weight: weights.join(', '),
             l: lVals.join(', '),
             w: wVals.join(', '),
-            h: hVals.join(', ')
+            h: hVals.join(', '),
+            boxes: boxes
         };
     }
 }
@@ -2049,12 +2059,13 @@ function handleSendEmail(e) {
     
     const customerPoVal = inputCustomerPo.value.trim();
     const orderDateVal = inputOrderDate.value.trim();
-    const weightVal = inputWeight.value.trim();
     const shipToVal = txtShipTo.value.trim();
     const shippedDateVal = inputShippedDate.value.trim();
     const carrierVal = getEffectiveCarrierValue();
     const outboundTrackingVal = inputOutboundTracking ? inputOutboundTracking.value.trim() : '';
-    
+
+    const boxVals = getBoxInputsValues('shipping');
+
     const cards = document.querySelectorAll('#items-container .item-edit-card');
     let partReceivedVal = selectedRecord.part_received;
     if (cards.length > 0) {
@@ -2078,7 +2089,12 @@ function handleSendEmail(e) {
         ...selectedRecord,
         customer_po: customerPoVal,
         outbound_date: orderDateVal,
-        outbound_weight: weightVal,
+        no_of_boxes: boxVals.no_of_boxes,
+        outbound_weight: boxVals.weight,
+        outbound_l: boxVals.l,
+        outbound_w: boxVals.w,
+        outbound_h: boxVals.h,
+        boxes: boxVals.boxes,
         shipped_date: shippedDateVal,
         outbound_carrier: carrierVal,
         outbound_tracking: outboundTrackingVal,
