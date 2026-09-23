@@ -36,6 +36,15 @@
             <span id="records-count">Loading database...</span>
           </div>
           <button
+            id="btn-help-nav"
+            class="btn-help-nav"
+            title="User Guides & Help Documentation"
+            aria-label="User Guides & Help"
+          >
+            <span class="help-nav-icon">📖</span>
+            <span class="help-nav-text">Help</span>
+          </button>
+          <button
             id="theme-toggle"
             class="btn-theme"
             title="Toggle Light/Dark Mode"
@@ -191,6 +200,18 @@
             "
           >
             <span class="tab-icon">➕</span> Order Entry
+          </button>
+          <button
+            id="tab-help"
+            class="page-tab"
+            style="
+              height: 100%;
+              border-radius: 14px;
+              display: inline-flex;
+              align-items: center;
+            "
+          >
+            <span class="tab-icon">📖</span> Help
           </button>
         </div>
       </div>
@@ -1154,6 +1175,97 @@
             </div>
           </form>
         </section>
+      </main>
+
+      <!-- Main Help & User Guides Layout -->
+      <main id="help-page" class="help-layout hidden">
+        <!-- Help Header Card -->
+        <section class="help-header-card card">
+          <div class="help-header-content">
+            <div class="help-title-area">
+              <div class="help-badge-pill">📖 Documentation & Knowledge Hub</div>
+              <h2>RMS ODM User Guides & Help Center</h2>
+              <p class="help-subtitle">
+                Role-tailored operational instructions, encrypted workflows, and companion mobile scanner guides.
+              </p>
+            </div>
+            <div class="help-header-actions">
+              <div id="help-user-status-badge" class="help-status-badge">
+                <span class="user-pulse"></span>
+                <span id="help-user-status-text">Loading session security...</span>
+              </div>
+              <button id="btn-help-back" class="btn btn-secondary btn-sm" type="button">
+                ← Back to Dashboard
+              </button>
+            </div>
+          </div>
+
+          <!-- Help Search & Quick Filter Bar -->
+          <div class="help-search-container">
+            <div class="help-search-box">
+              <span class="help-search-icon">🔍</span>
+              <input
+                type="text"
+                id="help-search-input"
+                placeholder="Search guides by keywords (e.g. tracking, invoice, scanner, accepted, courier, error)..."
+                autocomplete="off"
+              />
+              <button id="help-search-clear" class="help-search-clear hidden" title="Clear search">✕</button>
+            </div>
+            <div class="help-filter-chips" id="help-filter-chips">
+              <span class="filter-label">Quick Filters:</span>
+              <button type="button" class="filter-chip active" data-filter="all">All</button>
+              <button type="button" class="filter-chip" data-filter="shipping">Shipping</button>
+              <button type="button" class="filter-chip" data-filter="receiving">Receiving</button>
+              <button type="button" class="filter-chip" data-filter="invoicing">Invoicing & Payment</button>
+              <button type="button" class="filter-chip" data-filter="order-entry">Order Entry</button>
+              <button type="button" class="filter-chip" data-filter="scanner">RMS Scanner</button>
+              <button type="button" class="filter-chip" data-filter="troubleshooting">Troubleshooting</button>
+            </div>
+            <div id="help-search-stats" class="help-search-stats hidden"></div>
+          </div>
+
+          <!-- Guide Selector Ribbon -->
+          <div class="help-guides-ribbon" id="help-guides-ribbon">
+            <!-- Dynamic guide cards/tabs populated via app.js -->
+          </div>
+        </section>
+
+        <!-- Main Help Viewer: Sidebar + Content Canvas -->
+        <div class="help-viewer-grid">
+          <!-- Left Navigation Sidebar -->
+          <aside class="help-sidebar card">
+            <div class="help-sidebar-header">
+              <div class="sidebar-guide-meta">
+                <span id="sidebar-guide-icon" class="sidebar-icon">📘</span>
+                <div>
+                  <h3 id="sidebar-guide-title">Guide Navigation</h3>
+                  <span id="sidebar-guide-role" class="sidebar-role-badge">Active</span>
+                </div>
+              </div>
+            </div>
+
+            <!-- Table of contents / parts navigation links -->
+            <div class="help-parts-nav" id="help-parts-nav">
+              <!-- Dynamically populated parts -->
+            </div>
+
+            <!-- Sidebar Quick Actions Footer -->
+            <div class="help-sidebar-footer">
+              <button id="btn-download-pdf-guide" class="btn btn-secondary btn-sm" type="button" style="width: 100%; margin-bottom: 8px;">
+                📥 Download PDF Guide
+              </button>
+              <a href="https://rms-scanner.vercel.app" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-sm btn-block-link" id="btn-open-mobile-scanner">
+                📱 Open Mobile Scanner ↗
+              </a>
+            </div>
+          </aside>
+
+          <!-- Right Content Canvas -->
+          <section class="help-content-canvas card" id="help-content-canvas">
+            <!-- Dynamic guide body: Unlocked guide content, Locked shield, or Scanner view -->
+          </section>
+        </div>
       </main>
     </div>
 

@@ -1176,6 +1176,98 @@ class TestDocumentGeneratorApp(unittest.TestCase):
             
         print("  BOSS mode and quick-login test passed successfully!")
 
+    def test_help_guides_endpoint_and_locking(self):
+        print("Testing Help Guides endpoint, encryption, locking and PDF downloads...")
+        app.config['TESTING'] = False
+        
+        # 1. Unauthenticated -> 401
+        self.app.post('/api/logout')
+        res = self.app.get('/api/help-guides')
+        self.assertEqual(res.status_code, 401)
+        
+        # 2. Login as accounting
+        with unittest.mock.patch.dict(os.environ, {'MODE': 'BOSS'}):
+            self.app.post('/api/quick-login', data=json.dumps({'username': 'accounting'}), content_type='application/json')
+            
+        res = self.app.get('/api/help-guides')
+        self.assertEqual(res.status_code, 200)
+        data = json.loads(res.data)
+        guides = data.get('guides', {})
+        
+        # accounting guide must be UNLOCKED
+        self.assertIn('accounting', guides)
+        self.assertFalse(guides['accounting']['is_locked'])
+        self.assertTrue(guides['accounting']['is_current_user'])
+        self.assertIn('parts', guides['accounting'])
+        self.assertEqual(len(guides['accounting']['parts']), 4)
+        
+        # rms-scanner guide must be UNLOCKED (shared tool)
+        self.assertIn('rms-scanner', guides)
+        self.assertFalse(guides['rms-scanner']['is_locked'])
+        self.assertIn('parts', guides['rms-scanner'])
+        
+        # warehouse and raj must be LOCKED and cryptographically encrypted
+        self.assertIn('warehouse', guides)
+        self.assertTrue(guides['warehouse']['is_locked'])
+        self.assertNotIn('parts', guides['warehouse'])
+        self.assertIn('encrypted_blob', guides['warehouse'])
+        self.assertIn('cipher_preview', guides['warehouse'])
+        
+        self.assertIn('raj', guides)
+        self.assertTrue(guides['raj']['is_locked'])
+        self.assertNotIn('parts', guides['raj'])
+        self.assertIn('encrypted_blob', guides['raj'])
+        
+        # 3. Test unlocking warehouse guide via /api/help-guides/unlock
+        # Wrong password -> 403
+        bad_unlock = self.app.post('/api/help-guides/unlock', data=json.dumps({
+            'guide_id': 'warehouse',
+            'password': 'WrongPassword123'
+        }), content_type='application/json')
+        self.assertEqual(bad_unlock.status_code, 403)
+        
+        # Correct password ('Rhea12361$') -> 200 and decrypted content returned
+        good_unlock = self.app.post('/api/help-guides/unlock', data=json.dumps({
+            'guide_id': 'warehouse',
+            'password': 'Rhea12361$'
+        }), content_type='application/json')
+        self.assertEqual(good_unlock.status_code, 200)
+        unlocked_data = json.loads(good_unlock.data)
+        self.assertTrue(unlocked_data['success'])
+        self.assertFalse(unlocked_data['guide']['is_locked'])
+        self.assertIn('parts', unlocked_data['guide'])
+        self.assertEqual(len(unlocked_data['guide']['parts']), 4)
+        
+        # 4. Test PDF download authorization
+        # accounting downloading own guide -> 200
+        res_dl = self.app.get('/api/user-guides/download/accounting')
+        self.assertEqual(res_dl.status_code, 200)
+        
+        # accounting downloading raj's guide -> 403 Forbidden
+        res_dl_forbidden = self.app.get('/api/user-guides/download/raj')
+        self.assertEqual(res_dl_forbidden.status_code, 403)
+        
+        # 5. Switch to raj (admin)
+        with unittest.mock.patch.dict(os.environ, {'MODE': 'BOSS'}):
+            self.app.post('/api/quick-login', data=json.dumps({'username': 'raj'}), content_type='application/json')
+            
+        res_raj = self.app.get('/api/help-guides')
+        self.assertEqual(res_raj.status_code, 200)
+        data_raj = json.loads(res_raj.data)
+        guides_raj = data_raj.get('guides', {})
+        self.assertFalse(guides_raj['raj']['is_locked'])
+        self.assertTrue(guides_raj['raj']['is_current_user'])
+        self.assertTrue(guides_raj['accounting']['is_locked'])
+        
+        # raj (admin) can download any guide
+        res_admin_dl = self.app.get('/api/user-guides/download/accounting')
+        self.assertEqual(res_admin_dl.status_code, 200)
+        
+        # Clean up
+        self.app.post('/api/logout')
+        print("  Help Guides endpoint, encryption, locking and PDF downloads test passed successfully!")
+
 if __name__ == '__main__':
     unittest.main()
+
 

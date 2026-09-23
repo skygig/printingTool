@@ -9,6 +9,7 @@ from werkzeug.utils import secure_filename
 
 from docx_generator import generate_docx_labels
 from pdf_generator import generate_printing_slip, generate_commercial_invoice
+import help_guides_data
 
 import pymongo
 from datetime import datetime
@@ -728,6 +729,110 @@ def get_db_status():
         'sheets': EXCEL_SHEETS,
         'header_row': CURRENT_HEADER_ROW
     })
+
+
+@app.route('/api/help-guides', methods=['GET'])
+def get_help_guides():
+    username = session.get('username')
+    if not username:
+        return jsonify({'error': 'Unauthorized. Please log in.'}), 401
+    
+    result = {}
+    for guide_id, guide in help_guides_data.HELP_GUIDES.items():
+        if guide_id == 'rms-scanner' or guide.get('owner') == username:
+            # Unlocked and decrypted for current user or shared scanner tool
+            g_copy = dict(guide)
+            g_copy['is_locked'] = False
+            g_copy['is_current_user'] = (guide.get('owner') == username)
+            result[guide_id] = g_copy
+        else:
+            # Cryptographically encrypted & locked for other users
+            owner = guide.get('owner')
+            owner_pwd = USERS.get(owner, {}).get('password', '')
+            sensitive_payload = {
+                'overview': guide.get('overview'),
+                'parts': guide.get('parts')
+            }
+            crypto_meta = help_guides_data.encrypt_payload(sensitive_payload, owner_pwd)
+            result[guide_id] = {
+                'id': guide['id'],
+                'title': guide['title'],
+                'subtitle': guide.get('subtitle', ''),
+                'owner': owner,
+                'role': guide.get('role', ''),
+                'badge': guide.get('badge', ''),
+                'icon': guide.get('icon', '📖'),
+                'pdf_filename': guide.get('pdf_filename', ''),
+                'is_locked': True,
+                'is_current_user': False,
+                'cipher_algo': crypto_meta['cipher_algo'],
+                'cipher_preview': crypto_meta['cipher_preview'],
+                'encrypted_blob': crypto_meta['encrypted_blob']
+            }
+            
+    return jsonify({
+        'current_user': username,
+        'guides': result
+    })
+
+
+@app.route('/api/help-guides/unlock', methods=['POST'])
+def unlock_help_guide():
+    username = session.get('username')
+    if not username:
+        return jsonify({'error': 'Unauthorized. Please log in.'}), 401
+        
+    data = request.json or {}
+    guide_id = data.get('guide_id')
+    password = data.get('password')
+    
+    if not guide_id or not password:
+        return jsonify({'error': 'Guide ID and password are required.'}), 400
+        
+    guide = help_guides_data.HELP_GUIDES.get(guide_id)
+    if not guide:
+        return jsonify({'error': 'Guide not found.'}), 404
+        
+    owner = guide.get('owner')
+    expected_password = USERS.get(owner, {}).get('password')
+    if not expected_password or password != expected_password:
+        return jsonify({'error': 'Incorrect password. Access denied.'}), 403
+        
+    g_copy = dict(guide)
+    g_copy['is_locked'] = False
+    g_copy['unlocked_via_credentials'] = True
+    return jsonify({
+        'success': True,
+        'guide': g_copy
+    })
+
+
+@app.route('/api/user-guides/download/<guide_id>', methods=['GET'])
+def download_user_guide(guide_id):
+    username = session.get('username')
+    if not username:
+        return jsonify({'error': 'Unauthorized. Please log in.'}), 401
+        
+    guide = help_guides_data.HELP_GUIDES.get(guide_id)
+    if not guide:
+        return jsonify({'error': 'Guide not found.'}), 404
+        
+    owner = guide.get('owner')
+    user_role = session.get('role', 'employee')
+    # Guide download permission: owning user, or admin
+    if owner != username and user_role != 'admin':
+        return jsonify({'error': 'Forbidden. You are only authorized to download your own user guide.'}), 403
+        
+    pdf_filename = guide.get('pdf_filename')
+    if not pdf_filename:
+        return jsonify({'error': 'PDF document not available for this guide.'}), 404
+        
+    guides_dir = os.path.join(BASE_DIR, 'User Guides')
+    file_path = os.path.join(guides_dir, pdf_filename)
+    if not os.path.exists(file_path):
+        return jsonify({'error': 'Guide file not found on disk.'}), 404
+        
+    return send_from_directory(guides_dir, pdf_filename, as_attachment=True)
 
 
 @app.route('/api/pick-file', methods=['POST', 'GET'])

@@ -768,20 +768,24 @@ window.addEventListener('DOMContentLoaded', () => {
         });
     }
 
-    // Page Switching (Dashboard, Receiving & Order Entry Tabs)
+    // Page Switching (Dashboard, Receiving, Order Entry & Help Tabs)
     const tabDashboard = document.getElementById('tab-dashboard');
     const tabReceiving = document.getElementById('tab-receiving');
     const tabOrderEntry = document.getElementById('tab-order-entry');
+    const tabHelp = document.getElementById('tab-help');
+    const btnHelpNav = document.getElementById('btn-help-nav');
     const pageDashboard = document.getElementById('dashboard-page');
     const pageReceiving = document.getElementById('receiving-page');
     const pageOrderEntry = document.getElementById('order-entry-page');
+    const pageHelp = document.getElementById('help-page');
+    const btnHelpBack = document.getElementById('btn-help-back');
     const orderEntryForm = document.getElementById('order-entry-form');
 
     function switchTab(activeTab, activePage) {
-        [tabDashboard, tabReceiving, tabOrderEntry].forEach(t => {
+        [tabDashboard, tabReceiving, tabOrderEntry, tabHelp].forEach(t => {
             if (t) t.classList.remove('active');
         });
-        [pageDashboard, pageReceiving, pageOrderEntry].forEach(p => {
+        [pageDashboard, pageReceiving, pageOrderEntry, pageHelp].forEach(p => {
             if (p) p.classList.add('hidden');
         });
         if (activeTab) activeTab.classList.add('active');
@@ -802,6 +806,26 @@ window.addEventListener('DOMContentLoaded', () => {
             switchTab(tabOrderEntry, pageOrderEntry);
             prefillOrderEntryDefaults();
         });
+
+        if (tabHelp) {
+            tabHelp.addEventListener('click', () => {
+                switchTab(tabHelp, pageHelp);
+                loadHelpGuides();
+            });
+        }
+
+        if (btnHelpNav) {
+            btnHelpNav.addEventListener('click', () => {
+                switchTab(tabHelp, pageHelp);
+                loadHelpGuides();
+            });
+        }
+
+        if (btnHelpBack) {
+            btnHelpBack.addEventListener('click', () => {
+                switchTab(tabDashboard, pageDashboard);
+            });
+        }
     }
 
     const oeCustomerSelect = document.getElementById('oe-customer');
@@ -992,6 +1016,8 @@ window.addEventListener('DOMContentLoaded', () => {
             .then(res => res.json())
             .then(data => {
                 if (data.success) {
+                    helpGuidesData = null;
+                    activeGuideId = null;
                     const tabDashboard = document.getElementById('tab-dashboard');
                     if (tabDashboard) tabDashboard.click();
                     checkAuthStatus();
@@ -1064,9 +1090,12 @@ function checkAuthStatus() {
 
                 updateShippingLockState();
                 updateReceivingLockState();
+                loadHelpGuides(true);
             } else {
                 currentUserRole = 'employee';
                 currentUsername = '';
+                helpGuidesData = null;
+                activeGuideId = null;
                 updateNavTabNames();
                 const loginOverlay = document.getElementById('login-overlay');
                 if (loginOverlay) loginOverlay.classList.remove('hidden');
@@ -4691,3 +4720,623 @@ function linkReceivingDocumentsHandler() {
         }
     });
 }
+
+// ============================================================
+// Help & User Guides Hub Functionality
+// ============================================================
+
+let helpGuidesData = null;
+let activeGuideId = null;
+let activeHelpFilter = 'all';
+let currentHelpSearchQuery = '';
+let helpSearchDebounceTimer = null;
+
+function loadHelpGuides(force = false) {
+    if (helpGuidesData && !force) {
+        renderGuideRibbon();
+        renderActiveGuide();
+        return;
+    }
+
+    const canvas = document.getElementById('help-content-canvas');
+    if (canvas && !helpGuidesData) {
+        canvas.innerHTML = `
+            <div style="padding: 40px; text-align: center; color: var(--text-secondary);">
+                <div class="user-pulse" style="margin: 0 auto 12px auto; width: 12px; height: 12px;"></div>
+                <div>Loading documentation and decrypting authorized guides...</div>
+            </div>
+        `;
+    }
+
+    fetch('/api/help-guides')
+        .then(res => {
+            if (!res.ok) {
+                throw new Error(res.status === 401 ? 'Please sign in to access guides.' : 'Failed to load guides.');
+            }
+            return res.json();
+        })
+        .then(data => {
+            helpGuidesData = data;
+            const currentUser = (data.current_user || '').toLowerCase();
+            
+            // Default active guide to the current user's guide if valid, else rms-scanner
+            if (!activeGuideId || !data.guides[activeGuideId]) {
+                if (data.guides[currentUser]) {
+                    activeGuideId = currentUser;
+                } else if (data.guides['rms-scanner']) {
+                    activeGuideId = 'rms-scanner';
+                } else {
+                    activeGuideId = Object.keys(data.guides)[0];
+                }
+            }
+
+            updateHelpUserStatus(data);
+            renderGuideRibbon();
+            renderActiveGuide();
+            initHelpSearchAndFilters();
+        })
+        .catch(err => {
+            console.error("Error loading help guides:", err);
+            if (canvas) {
+                canvas.innerHTML = `
+                    <div style="padding: 30px; text-align: center; color: #ef4444;">
+                        <h3>Failed to Load Guides</h3>
+                        <p style="margin-top: 8px; color: var(--text-secondary);">${escapeHtml(err.message || 'Error communicating with server.')}</p>
+                        <button class="btn btn-secondary btn-sm" onclick="loadHelpGuides(true)" style="margin-top: 14px;">Try Again</button>
+                    </div>
+                `;
+            }
+        });
+}
+
+function updateHelpUserStatus(data) {
+    const badgeText = document.getElementById('help-user-status-text');
+    if (!badgeText) return;
+
+    const guides = data.guides || {};
+    let unlockedCount = 0;
+    let lockedCount = 0;
+    Object.values(guides).forEach(g => {
+        if (g.is_locked) lockedCount++;
+        else unlockedCount++;
+    });
+
+    const username = data.current_user || currentUsername || 'User';
+    badgeText.innerHTML = `Signed in as: <strong>${escapeHtml(username)}</strong> • 🔓 <strong>${unlockedCount}</strong> Unlocked • 🔒 <strong>${lockedCount}</strong> Encrypted`;
+}
+
+function renderGuideRibbon() {
+    const ribbon = document.getElementById('help-guides-ribbon');
+    if (!ribbon || !helpGuidesData || !helpGuidesData.guides) return;
+
+    const guides = helpGuidesData.guides;
+    const currentUser = (helpGuidesData.current_user || '').toLowerCase();
+
+    // Priority ordering: current user first, rms-scanner second, then remaining
+    const sortedIds = Object.keys(guides).sort((a, b) => {
+        if (a === currentUser) return -1;
+        if (b === currentUser) return 1;
+        if (a === 'rms-scanner') return -1;
+        if (b === 'rms-scanner') return 1;
+        return a.localeCompare(b);
+    });
+
+    ribbon.innerHTML = sortedIds.map(id => {
+        const g = guides[id];
+        const isActive = (id === activeGuideId);
+        const isCurrent = (id === currentUser);
+        const isScanner = (id === 'rms-scanner');
+        const isLocked = !!g.is_locked;
+
+        let statusClass = 'tag-locked';
+        let statusText = 'Encrypted 🔒';
+        if (isCurrent) {
+            statusClass = 'tag-active';
+            statusText = 'Active User';
+        } else if (isScanner) {
+            statusClass = 'tag-shared';
+            statusText = 'Shared Tool';
+        } else if (!isLocked) {
+            statusClass = 'tag-active';
+            statusText = 'Unlocked 🔓';
+        }
+
+        const roleDisplay = g.role ? (g.role === 'admin' ? 'Administrator' : (g.role === 'employee' ? 'Staff Employee' : 'Mobile Companion')) : '';
+
+        return `
+            <div class="guide-pill-card ${isActive ? 'active' : ''} ${isLocked ? 'is-locked' : ''}" data-guide-id="${escapeHtml(id)}">
+                <div class="guide-pill-top">
+                    <span class="guide-pill-icon">${g.icon || '📖'}</span>
+                    <span class="guide-pill-status-tag ${statusClass}">${statusText}</span>
+                </div>
+                <div class="guide-pill-title">${escapeHtml(g.title)}</div>
+                <div class="guide-pill-role">${escapeHtml(roleDisplay)}</div>
+            </div>
+        `;
+    }).join('');
+
+    // Attach click events to guide selector cards
+    ribbon.querySelectorAll('.guide-pill-card').forEach(card => {
+        card.addEventListener('click', () => {
+            const guideId = card.getAttribute('data-guide-id');
+            if (guideId && guideId !== activeGuideId) {
+                activeGuideId = guideId;
+                renderGuideRibbon();
+                renderActiveGuide();
+            }
+        });
+    });
+}
+
+function renderActiveGuide() {
+    if (!helpGuidesData || !helpGuidesData.guides) return;
+    const guide = helpGuidesData.guides[activeGuideId];
+    if (!guide) return;
+
+    // 1. Update Sidebar
+    const sideIcon = document.getElementById('sidebar-guide-icon');
+    const sideTitle = document.getElementById('sidebar-guide-title');
+    const sideRole = document.getElementById('sidebar-guide-role');
+    const partsNav = document.getElementById('help-parts-nav');
+    const btnDl = document.getElementById('btn-download-pdf-guide');
+
+    if (sideIcon) sideIcon.textContent = guide.icon || '📘';
+    if (sideTitle) sideTitle.textContent = guide.title;
+    if (sideRole) {
+        if (guide.is_locked) {
+            sideRole.textContent = '🔒 Encrypted';
+            sideRole.style.background = 'rgba(245, 158, 11, 0.2)';
+            sideRole.style.color = '#fcd34d';
+        } else if (guide.is_current_user) {
+            sideRole.textContent = 'Your Active Guide 🔓';
+            sideRole.style.background = 'rgba(16, 185, 129, 0.2)';
+            sideRole.style.color = '#6ee7b7';
+        } else if (guide.id === 'rms-scanner') {
+            sideRole.textContent = 'Companion Mobile App 📱';
+            sideRole.style.background = 'rgba(59, 130, 246, 0.2)';
+            sideRole.style.color = '#93c5fd';
+        } else {
+            sideRole.textContent = 'Unlocked 🔓';
+            sideRole.style.background = 'rgba(16, 185, 129, 0.2)';
+            sideRole.style.color = '#6ee7b7';
+        }
+    }
+
+    // PDF Download button state
+    if (btnDl) {
+        if (guide.pdf_filename && (!guide.is_locked || currentUserRole === 'admin')) {
+            btnDl.classList.remove('hidden');
+            btnDl.disabled = false;
+            btnDl.title = `Download original ${guide.title} PDF`;
+            btnDl.innerHTML = `📥 Download PDF Guide`;
+            btnDl.onclick = () => {
+                window.location.href = `/api/user-guides/download/${encodeURIComponent(guide.id)}`;
+            };
+        } else {
+            btnDl.classList.add('hidden');
+            btnDl.onclick = null;
+        }
+    }
+
+    // 2. Populate Sidebar Parts Nav & Content Canvas
+    const canvas = document.getElementById('help-content-canvas');
+    if (!canvas) return;
+
+    if (guide.is_locked) {
+        // Locked state
+        if (partsNav) {
+            partsNav.innerHTML = `
+                <div style="padding: 10px; font-size: 12px; color: var(--text-secondary); text-align: center;">
+                    🔒 Guide contents are encrypted. Unlock below with account credentials to view parts.
+                </div>
+            `;
+        }
+
+        canvas.innerHTML = `
+            <div class="locked-shield-card">
+                <span class="shield-lock-icon">🔒</span>
+                <h3 class="shield-title">Guide Encrypted & Access Locked</h3>
+                <div class="shield-subtitle">Restricted to @${escapeHtml(guide.owner)} (${escapeHtml(guide.role || 'Staff')})</div>
+                <p class="shield-desc">
+                    This guide contains confidential operational procedures. It is cryptographically locked with <strong>${escapeHtml(guide.cipher_algo || 'AES/CTR-PBKDF2')}</strong> so only the authenticated user (@${escapeHtml(guide.owner)}) can access its details.
+                </p>
+                <div class="cipher-meta-box">
+                    <div><strong>Algorithm:</strong> ${escapeHtml(guide.cipher_algo || 'AES/CTR-PBKDF2-HMAC-SHA256')}</div>
+                    <div><strong>Ciphertext Preview:</strong> <span class="cipher-preview-text">${escapeHtml(guide.cipher_preview || 'ENCRYPTED_BLOB')}</span></div>
+                    <div><strong>Access Status:</strong> Encrypted payload delivered by server</div>
+                </div>
+                <form class="shield-unlock-form" id="form-unlock-guide">
+                    <input type="password" id="input-unlock-password" placeholder="Enter password for @${escapeHtml(guide.owner)} to decrypt..." autocomplete="current-password" required />
+                    <button type="submit" class="btn btn-primary" id="btn-submit-unlock" style="width: auto; white-space: nowrap;">
+                        🔓 Decrypt & View
+                    </button>
+                </form>
+                <div id="shield-unlock-error" class="shield-error hidden"></div>
+            </div>
+        `;
+
+        const unlockForm = document.getElementById('form-unlock-guide');
+        if (unlockForm) {
+            unlockForm.addEventListener('submit', (e) => {
+                e.preventDefault();
+                const pwdInput = document.getElementById('input-unlock-password');
+                const errDiv = document.getElementById('shield-unlock-error');
+                const btnSubmit = document.getElementById('btn-submit-unlock');
+                if (!pwdInput) return;
+
+                const pwd = pwdInput.value.trim();
+                if (!pwd) return;
+
+                if (btnSubmit) {
+                    btnSubmit.disabled = true;
+                    btnSubmit.textContent = 'Decrypting...';
+                }
+                if (errDiv) errDiv.classList.add('hidden');
+
+                fetch('/api/help-guides/unlock', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        guide_id: guide.id,
+                        password: pwd
+                    })
+                })
+                .then(res => res.json())
+                .then(data => {
+                    if (data.success && data.guide) {
+                        helpGuidesData.guides[guide.id] = data.guide;
+                        updateHelpUserStatus(helpGuidesData);
+                        renderGuideRibbon();
+                        renderActiveGuide();
+                        showToast("Guide Decrypted", `Successfully unlocked ${data.guide.title}!`, null, false);
+                    } else {
+                        if (errDiv) {
+                            errDiv.textContent = data.error || 'Incorrect password. Access denied.';
+                            errDiv.classList.remove('hidden');
+                        }
+                        if (btnSubmit) {
+                            btnSubmit.disabled = false;
+                            btnSubmit.textContent = '🔓 Decrypt & View';
+                        }
+                    }
+                })
+                .catch(err => {
+                    console.error("Unlock error:", err);
+                    if (errDiv) {
+                        errDiv.textContent = 'Failed to connect to server.';
+                        errDiv.classList.remove('hidden');
+                    }
+                    if (btnSubmit) {
+                        btnSubmit.disabled = false;
+                        btnSubmit.textContent = '🔓 Decrypt & View';
+                    }
+                });
+            });
+        }
+        return;
+    }
+
+    // Unlocked Guide Rendering
+    let partsNavHtml = `
+        <button class="part-nav-btn active" data-target="guide-sec-overview">
+            <span class="part-nav-number">★</span> Overview & Scope
+        </button>
+    `;
+
+    let canvasHtml = '';
+
+    // Render Overview
+    if (guide.overview) {
+        canvasHtml += `
+            <section class="guide-overview-card" id="guide-sec-overview">
+                <div class="overview-header">
+                    <div class="overview-title">
+                        <h3>${escapeHtml(guide.title)}</h3>
+                        <p class="overview-summary">${escapeHtml(guide.overview.summary || '')}</p>
+                    </div>
+                    <span class="overview-badge">${escapeHtml(guide.badge || guide.role)}</span>
+                </div>
+                ${guide.overview.what_you_can_do && guide.overview.what_you_can_do.length ? `
+                    <div class="overview-scope-box">
+                        <div class="scope-title">What you can do with this sign-in</div>
+                        <ul class="scope-list">
+                            ${guide.overview.what_you_can_do.map(item => `<li>${escapeHtml(item)}</li>`).join('')}
+                        </ul>
+                    </div>
+                ` : ''}
+            </section>
+        `;
+    }
+
+    // Special RMS Scanner Hero section
+    if (guide.id === 'rms-scanner' && guide.credentials) {
+        canvasHtml += `
+            <section class="scanner-hero-card">
+                <div class="scanner-hero-header">
+                    <div>
+                        <h3 style="font-size: 18px; margin-bottom: 4px;">RMS Mobile Web Scanner</h3>
+                        <p style="font-size: 13px; color: var(--text-secondary);">Direct mobile access URL & credentials for phone barcode capture:</p>
+                    </div>
+                    <a href="${escapeHtml(guide.tool_url)}" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-sm" style="white-space: nowrap;">
+                        🚀 Open ${escapeHtml(guide.tool_url)} ↗
+                    </a>
+                </div>
+                <div class="scanner-credentials-box">
+                    <div class="cred-item">
+                        <span class="cred-label">Scanner Username</span>
+                        <div class="cred-value-wrap">
+                            <span class="cred-value">${escapeHtml(guide.credentials.username)}</span>
+                            <button class="btn-copy-cred" onclick="copyCredText('${escapeHtml(guide.credentials.username)}', this)">📋 Copy</button>
+                        </div>
+                    </div>
+                    <div class="cred-item">
+                        <span class="cred-label">Scanner Password</span>
+                        <div class="cred-value-wrap">
+                            <span class="cred-value">${escapeHtml(guide.credentials.password)}</span>
+                            <button class="btn-copy-cred" onclick="copyCredText('${escapeHtml(guide.credentials.password)}', this)">📋 Copy</button>
+                        </div>
+                    </div>
+                    <div class="cred-item">
+                        <span class="cred-label">Live Cloud Sync</span>
+                        <div class="cred-value-wrap">
+                            <span class="cred-value" style="color: #93c5fd;">Active MongoDB / Scanner Cloud</span>
+                        </div>
+                    </div>
+                </div>
+            </section>
+        `;
+    }
+
+    // Render Parts
+    if (guide.parts && Array.isArray(guide.parts)) {
+        guide.parts.forEach((part, pIdx) => {
+            const partSecId = `guide-sec-${part.id || ('part-' + (pIdx + 1))}`;
+            partsNavHtml += `
+                <button class="part-nav-btn" data-target="${partSecId}">
+                    <span class="part-nav-number">${pIdx + 1}</span>
+                    <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${escapeHtml(part.title.replace(/^Part \d+ · /, ''))}</span>
+                </button>
+            `;
+
+            canvasHtml += `
+                <section class="guide-part-section" id="${partSecId}">
+                    <div class="part-header">
+                        <h3>${escapeHtml(part.title)}</h3>
+                        ${part.description ? `<p class="part-intro">${escapeHtml(part.description)}</p>` : ''}
+                    </div>
+            `;
+
+            // Steps
+            if (part.steps && Array.isArray(part.steps)) {
+                part.steps.forEach(step => {
+                    canvasHtml += `
+                        <div class="guide-step-card searchable-card">
+                            <div class="step-header">
+                                <span class="step-badge">${step.step_number}</span>
+                                <h4 class="step-title">${escapeHtml(step.title)}</h4>
+                            </div>
+                            <div class="step-desc">${escapeHtml(step.description)}</div>
+                            ${step.action_link ? `
+                                <div style="padding-left: 40px;">
+                                    <a href="${escapeHtml(step.action_link)}" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm" style="display: inline-flex; align-items: center; gap: 6px;">
+                                        🔗 Visit ${escapeHtml(step.action_link)} ↗
+                                    </a>
+                                </div>
+                            ` : ''}
+                            ${step.tip ? `
+                                <div class="guide-tip-box">
+                                    <span class="tip-label">💡 TIP</span>
+                                    <span>${escapeHtml(step.tip)}</span>
+                                </div>
+                            ` : ''}
+                            ${step.note ? `
+                                <div class="guide-note-box">
+                                    <span class="note-label">⚠️ NOTE</span>
+                                    <span>${escapeHtml(step.note)}</span>
+                                </div>
+                            ` : ''}
+                        </div>
+                    `;
+                });
+            }
+
+            // Quick Reference Table
+            if (part.quick_reference && Array.isArray(part.quick_reference)) {
+                canvasHtml += `
+                    <div class="searchable-card" style="margin-top: 8px;">
+                        <h4 style="font-size: 15px; margin-bottom: 8px; color: var(--text-primary);">Quick Reference Lookup</h4>
+                        <table class="guide-quick-ref-table">
+                            <thead>
+                                <tr>
+                                    <th>If you want to...</th>
+                                    <th>Do this</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                ${part.quick_reference.map(qr => `
+                                    <tr>
+                                        <td>${escapeHtml(qr.action)}</td>
+                                        <td>${escapeHtml(qr.instructions)}</td>
+                                    </tr>
+                                `).join('')}
+                            </tbody>
+                        </table>
+                    </div>
+                `;
+            }
+
+            // Troubleshooting
+            if (part.troubleshooting && Array.isArray(part.troubleshooting)) {
+                canvasHtml += `
+                    <div class="searchable-card" style="margin-top: 14px;">
+                        <h4 style="font-size: 15px; margin-bottom: 10px; color: var(--text-primary); display: flex; align-items: center; gap: 6px;">
+                            <span>🛠️</span> Troubleshooting & Solutions
+                        </h4>
+                        <div class="guide-troubleshoot-list">
+                            ${part.troubleshooting.map(tb => `
+                                <div class="guide-troubleshoot-item">
+                                    <div class="troubleshoot-issue">
+                                        <span>❗</span>
+                                        <span>${escapeHtml(tb.issue)}</span>
+                                    </div>
+                                    <div class="troubleshoot-solution">${escapeHtml(tb.solution)}</div>
+                                </div>
+                            `).join('')}
+                        </div>
+                    </div>
+                `;
+            }
+
+            canvasHtml += `</section>`;
+        });
+    }
+
+    if (partsNav) partsNav.innerHTML = partsNavHtml;
+    canvas.innerHTML = canvasHtml;
+
+    // Attach Sidebar Navigation clicks
+    if (partsNav) {
+        partsNav.querySelectorAll('.part-nav-btn').forEach(btn => {
+            btn.addEventListener('click', () => {
+                partsNav.querySelectorAll('.part-nav-btn').forEach(b => b.classList.remove('active'));
+                btn.classList.add('active');
+                const targetId = btn.getAttribute('data-target');
+                const targetEl = document.getElementById(targetId);
+                if (targetEl) {
+                    targetEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                }
+            });
+        });
+    }
+
+    // Apply live search or filter if already typed
+    applyHelpFiltersAndSearch();
+}
+
+function initHelpSearchAndFilters() {
+    const searchInput = document.getElementById('help-search-input');
+    const searchClear = document.getElementById('help-search-clear');
+    const filterContainer = document.getElementById('help-filter-chips');
+
+    if (searchInput && !searchInput.dataset.initialized) {
+        searchInput.dataset.initialized = 'true';
+        searchInput.addEventListener('input', (e) => {
+            currentHelpSearchQuery = e.target.value.trim();
+            if (searchClear) {
+                if (currentHelpSearchQuery) searchClear.classList.remove('hidden');
+                else searchClear.classList.add('hidden');
+            }
+            clearTimeout(helpSearchDebounceTimer);
+            helpSearchDebounceTimer = setTimeout(() => {
+                applyHelpFiltersAndSearch();
+            }, 150);
+        });
+    }
+
+    if (searchClear && !searchClear.dataset.initialized) {
+        searchClear.dataset.initialized = 'true';
+        searchClear.addEventListener('click', () => {
+            if (searchInput) {
+                searchInput.value = '';
+                currentHelpSearchQuery = '';
+                searchClear.classList.add('hidden');
+                applyHelpFiltersAndSearch();
+            }
+        });
+    }
+
+    if (filterContainer && !filterContainer.dataset.initialized) {
+        filterContainer.dataset.initialized = 'true';
+        filterContainer.querySelectorAll('.filter-chip').forEach(chip => {
+            chip.addEventListener('click', () => {
+                filterContainer.querySelectorAll('.filter-chip').forEach(c => c.classList.remove('active'));
+                chip.classList.add('active');
+                activeHelpFilter = chip.getAttribute('data-filter') || 'all';
+                applyHelpFiltersAndSearch();
+            });
+        });
+    }
+}
+
+function applyHelpFiltersAndSearch() {
+    const canvas = document.getElementById('help-content-canvas');
+    const stats = document.getElementById('help-search-stats');
+    if (!canvas) return;
+
+    const cards = canvas.querySelectorAll('.searchable-card, .guide-step-card, .guide-overview-card');
+    const query = (currentHelpSearchQuery || '').toLowerCase();
+    const filter = activeHelpFilter || 'all';
+
+    let totalVisible = 0;
+    let totalCards = cards.length;
+
+    // Filter keywords mapping
+    const filterKeywords = {
+        'shipping': ['ship', 'outbound', 'box', 'weight', 'dimension', 'carrier', 'tracking', 'label', 'packing slip', 'accepted', 'commercial invoice'],
+        'receiving': ['receiv', 'inbound', 'delivery', 'courier', 'scan', 'paperwork', 'capture document'],
+        'invoicing': ['invoice', 'payment', 'receivable', 'payable', 'check', 'ach', 'wire', 'amount'],
+        'order-entry': ['order entry', 'customer', 'vendor', 'new order', 'line number', 'contact', 'address'],
+        'scanner': ['scanner', 'phone', 'barcode', 'qr', 'camera', 'check scans', 'mobile'],
+        'troubleshooting': ['troubleshoot', 'issue', 'fail', 'error', 'locked', 'program', 'excel', 'empty', 'cannot']
+    };
+
+    cards.forEach(card => {
+        const text = (card.textContent || '').toLowerCase();
+        let matchesFilter = true;
+        let matchesQuery = true;
+
+        if (filter !== 'all') {
+            const keywords = filterKeywords[filter] || [];
+            matchesFilter = keywords.some(k => text.includes(k));
+        }
+
+        if (query) {
+            matchesQuery = text.includes(query);
+        }
+
+        if (matchesFilter && matchesQuery) {
+            card.style.display = '';
+            totalVisible++;
+        } else {
+            card.style.display = 'none';
+        }
+    });
+
+    if (stats) {
+        if (query || filter !== 'all') {
+            stats.classList.remove('hidden');
+            stats.innerHTML = `Showing <strong>${totalVisible}</strong> of ${totalCards} instructions matching "${query ? escapeHtml(query) : filter}"`;
+        } else {
+            stats.classList.add('hidden');
+        }
+    }
+}
+
+function copyCredText(text, btn) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(() => {
+            const orig = btn.textContent;
+            btn.textContent = '✓ Copied!';
+            btn.style.color = '#10b981';
+            setTimeout(() => {
+                btn.textContent = orig;
+                btn.style.color = '';
+            }, 1500);
+        });
+    } else {
+        const temp = document.createElement('textarea');
+        temp.value = text;
+        document.body.appendChild(temp);
+        temp.select();
+        document.execCommand('copy');
+        document.body.removeChild(temp);
+        const orig = btn.textContent;
+        btn.textContent = '✓ Copied!';
+        btn.style.color = '#10b981';
+        setTimeout(() => {
+            btn.textContent = orig;
+            btn.style.color = '';
+        }, 1500);
+    }
+}
+
