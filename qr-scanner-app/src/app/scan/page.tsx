@@ -30,6 +30,7 @@ export default function ScanPage() {
   const [mounted, setMounted] = useState(false);
   const [activeTab, setActiveTab] = useState<'receiving' | 'shipping'>('receiving');
   const [receivingSubSection, setReceivingSubSection] = useState<'barcode' | 'document'>('barcode');
+  const [shippingSubSection, setShippingSubSection] = useState<'barcode' | 'capture'>('barcode');
   
   const [scannedValue, setScannedValue] = useState('');
   const [manualValue, setManualValue] = useState('');
@@ -76,7 +77,7 @@ export default function ScanPage() {
 
     let timeoutId: any;
 
-    if (activeTab === 'shipping') {
+    if (activeTab === 'shipping' && shippingSubSection === 'capture') {
       stopDocCamera();
       setCameraActive(false);
       setMessage(null);
@@ -135,7 +136,7 @@ export default function ScanPage() {
       stopCamera();
       stopDocCamera();
     };
-  }, [activeTab, receivingSubSection, mounted]);
+  }, [activeTab, receivingSubSection, shippingSubSection, mounted]);
 
   const stopCamera = () => {
     if (stream) {
@@ -405,6 +406,82 @@ export default function ScanPage() {
 
   const finalValue = manualValue.trim() || scannedValue.trim();
 
+  const renderBarcodeScanner = () => (
+    <div className="space-y-2">
+      <label className="text-xs font-semibold text-slate-500 uppercase tracking-wider block">
+        Camera Scanner
+      </label>
+      <ScannerWrapper onScan={handleScan}>
+        {({ refreshScanner, isPaused }) => (
+          /* Input Form */
+          <div className="space-y-4 bg-white border border-slate-200 p-5 rounded-2xl shadow-xl">
+            {message && (
+              <div
+                className={`p-3 text-xs rounded-xl border text-center font-semibold ${
+                  message.type === 'success'
+                    ? 'bg-green-50 border-green-200 text-green-700'
+                    : 'bg-red-50 border-red-200 text-red-700'
+                }`}
+              >
+                {message.text}
+              </div>
+            )}
+
+            <div className="space-y-1.5">
+              <label className="text-xs font-semibold text-slate-500 uppercase tracking-wider block">
+                Scanned / Tracking ID
+              </label>
+              <input
+                type="text"
+                value={manualValue || scannedValue}
+                onChange={(e) => {
+                  setManualValue(e.target.value);
+                  setScannedValue('');
+                }}
+                placeholder="Scan code or enter manually..."
+                className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all text-sm font-mono"
+              />
+            </div>
+
+            {/* Add Tracking ID Action Button */}
+            <button
+              type="button"
+              disabled={!finalValue || submitting}
+              onClick={() => handleSubmit()}
+              className="w-full py-3.5 px-4 bg-blue-600 hover:bg-blue-500 disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed text-white font-bold rounded-xl text-sm transition-all shadow-lg shadow-blue-500/10 flex items-center justify-center gap-2 cursor-pointer"
+            >
+              {submitting ? (
+                <>
+                  <svg className="animate-spin -ml-1 mr-3 h-5 w-5 text-white" fill="none" viewBox="0 0 24 24">
+                    <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                    <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
+                  </svg>
+                  Saving Scan...
+                </>
+              ) : (
+                'Add Tracking ID'
+              )}
+            </button>
+
+            {/* Refresh Scanner Button */}
+            <button
+              type="button"
+              disabled={!finalValue || submitting}
+              onClick={() => {
+                setScannedValue('');
+                setManualValue('');
+                refreshScanner();
+              }}
+              className="w-full py-3.5 px-4 bg-slate-200 hover:bg-slate-300 text-slate-800 font-bold rounded-xl text-sm transition-all flex items-center justify-center gap-2 cursor-pointer border border-slate-300/60 disabled:bg-slate-100 disabled:text-slate-400 disabled:opacity-75 disabled:border-slate-200/60 disabled:cursor-not-allowed shadow-sm"
+            >
+              <span>🔄</span> Refresh
+            </button>
+          </div>
+        )}
+      </ScannerWrapper>
+    </div>
+  );
+
   return (
     <div className="min-h-screen w-full flex flex-col bg-slate-50 text-slate-900 select-none relative overflow-x-hidden">
       {/* Header */}
@@ -425,7 +502,10 @@ export default function ScanPage() {
       <div className="flex border-b border-slate-200 bg-white shadow-sm w-full">
         <button
           type="button"
-          onClick={() => setActiveTab('receiving')}
+          onClick={() => {
+            setActiveTab('receiving');
+            setMessage(null);
+          }}
           className={`flex-1 py-3.5 text-center text-sm font-semibold transition-all border-b-2 cursor-pointer ${
             activeTab === 'receiving'
               ? 'border-blue-600 text-blue-600 bg-blue-50/10'
@@ -436,7 +516,10 @@ export default function ScanPage() {
         </button>
         <button
           type="button"
-          onClick={() => setActiveTab('shipping')}
+          onClick={() => {
+            setActiveTab('shipping');
+            setMessage(null);
+          }}
           className={`flex-1 py-3.5 text-center text-sm font-semibold transition-all border-b-2 cursor-pointer ${
             activeTab === 'shipping'
               ? 'border-blue-600 text-blue-600 bg-blue-50/10'
@@ -486,80 +569,7 @@ export default function ScanPage() {
             </div>
 
             {receivingSubSection === 'barcode' ? (
-              /* Barcode Scanner Section */
-              <div className="space-y-2">
-                <label className="text-xs font-semibold text-slate-500 uppercase tracking-wider block">
-                  Camera Scanner
-                </label>
-                <ScannerWrapper onScan={handleScan}>
-                  {({ refreshScanner, isPaused }) => (
-                    /* Input Form */
-                    <div className="space-y-4 bg-white border border-slate-200 p-5 rounded-2xl shadow-xl">
-                      {message && (
-                        <div
-                          className={`p-3 text-xs rounded-xl border text-center font-semibold ${
-                            message.type === 'success'
-                              ? 'bg-green-50 border-green-200 text-green-700'
-                              : 'bg-red-50 border-red-200 text-red-700'
-                          }`}
-                        >
-                          {message.text}
-                        </div>
-                      )}
-
-                      <div className="space-y-1.5">
-                        <label className="text-xs font-semibold text-slate-500 uppercase tracking-wider block">
-                          Scanned / Tracking ID
-                        </label>
-                        <input
-                          type="text"
-                          value={manualValue || scannedValue}
-                          onChange={(e) => {
-                            setManualValue(e.target.value);
-                            setScannedValue('');
-                          }}
-                          placeholder="Scan code or enter manually..."
-                          className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all text-sm font-mono"
-                        />
-                      </div>
-
-                      {/* Add Tracking ID Action Button */}
-                      <button
-                        type="button"
-                        disabled={!finalValue || submitting}
-                        onClick={() => handleSubmit()}
-                        className="w-full py-3.5 px-4 bg-blue-600 hover:bg-blue-500 disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed text-white font-bold rounded-xl text-sm transition-all shadow-lg shadow-blue-500/10 flex items-center justify-center gap-2 cursor-pointer"
-                      >
-                        {submitting ? (
-                          <>
-                            <svg className="animate-spin -ml-1 mr-3 h-5 w-5 text-white" fill="none" viewBox="0 0 24 24">
-                              <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-                              <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
-                            </svg>
-                            Saving Scan...
-                          </>
-                        ) : (
-                          'Add Tracking ID'
-                        )}
-                      </button>
-
-                      {/* Refresh Scanner Button */}
-                      <button
-                        type="button"
-                        disabled={!finalValue || submitting}
-                        onClick={() => {
-                          setScannedValue('');
-                          setManualValue('');
-                          refreshScanner();
-                        }}
-                        className="w-full py-3.5 px-4 bg-slate-200 hover:bg-slate-300 text-slate-800 font-bold rounded-xl text-sm transition-all flex items-center justify-center gap-2 cursor-pointer border border-slate-300/60 disabled:bg-slate-100 disabled:text-slate-400 disabled:opacity-75 disabled:border-slate-200/60 disabled:cursor-not-allowed shadow-sm"
-                      >
-                        <span>🔄</span> Refresh
-                      </button>
-                    </div>
-                  )}
-                </ScannerWrapper>
-              </div>
+              renderBarcodeScanner()
             ) : (
               /* Document Scanner Section */
               <div className="space-y-4">
@@ -678,74 +688,112 @@ export default function ScanPage() {
           </>
         ) : (
           <>
-            {/* Camera Viewport (Ratio 1:1) for Shipping Capture */}
-            <div className="space-y-2">
-              <label className="text-xs font-semibold text-slate-500 uppercase tracking-wider block">
-                Shipping Photo Camera (1:1 Ratio)
-              </label>
-              
-              <div className="relative overflow-hidden rounded-2xl border border-slate-200 bg-black aspect-square max-w-md mx-auto w-full flex items-center justify-center shadow-xl">
-                {cameraActive ? (
-                  <video
-                    ref={videoRef}
-                    autoPlay
-                    playsInline
-                    muted
-                    className="w-full h-full object-cover"
-                  />
-                ) : (
-                  <div className="text-slate-500 text-xs flex flex-col items-center gap-2">
-                    <svg className="animate-spin h-6 w-6 text-blue-500" fill="none" viewBox="0 0 24 24">
-                      <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-                      <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
-                    </svg>
-                    Starting Camera Feed...
-                  </div>
-                )}
-                {/* 1:1 framing grid overlay */}
-                <div className="absolute inset-0 border border-white/10 pointer-events-none" />
-                <div className="absolute inset-x-0 top-1/3 border-b border-white/5 pointer-events-none" />
-                <div className="absolute inset-x-0 top-2/3 border-b border-white/5 pointer-events-none" />
-                <div className="absolute inset-y-0 left-1/3 border-r border-white/5 pointer-events-none" />
-                <div className="absolute inset-y-0 left-2/3 border-r border-white/5 pointer-events-none" />
-              </div>
-            </div>
-
-            {/* Action Card */}
-            <div className="space-y-4 bg-white border border-slate-200 p-5 rounded-2xl shadow-xl">
-              {message && (
-                <div
-                  className={`p-3 text-xs rounded-xl border text-center font-semibold ${
-                    message.type === 'success'
-                      ? 'bg-green-50 border-green-200 text-green-700'
-                      : 'bg-red-50 border-red-200 text-red-700'
-                  }`}
-                >
-                  {message.text}
-                </div>
-              )}
-
+            {/* Sub-section Toggler for Shipping */}
+            <div className="flex bg-slate-200/70 p-1 rounded-xl text-xs font-semibold shadow-inner">
               <button
                 type="button"
-                disabled={!cameraActive || submitting}
-                onClick={handleCaptureAndStore}
-                className="w-full py-4 px-4 bg-blue-600 hover:bg-blue-500 disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed text-white font-bold rounded-xl text-sm transition-all shadow-lg shadow-blue-500/10 flex items-center justify-center gap-2 cursor-pointer"
+                onClick={() => {
+                  setShippingSubSection('barcode');
+                  setMessage(null);
+                }}
+                className={`flex-1 py-2.5 rounded-lg transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
+                  shippingSubSection === 'barcode'
+                    ? 'bg-white text-blue-600 shadow-sm font-bold'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
               >
-                {submitting ? (
-                  <>
-                    <svg className="animate-spin -ml-1 mr-3 h-5 w-5 text-white" fill="none" viewBox="0 0 24 24">
-                      <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-                      <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
-                    </svg>
-                    Uploading Photo...
-                  </>
-                ) : (
-                  <>
-                    <span className="text-base">📸</span> Capture and Store
-                  </>
-                )}
+                <span>📊</span> Scan BarCode
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShippingSubSection('capture');
+                  setMessage(null);
+                }}
+                className={`flex-1 py-2.5 rounded-lg transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
+                  shippingSubSection === 'capture'
+                    ? 'bg-white text-blue-600 shadow-sm font-bold'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <span>📸</span> Capture Shipment
               </button>
             </div>
+
+            {shippingSubSection === 'barcode' ? (
+              renderBarcodeScanner()
+            ) : (
+              <>
+                {/* Camera Viewport (Ratio 1:1) for Shipping Capture */}
+                <div className="space-y-2">
+                  <label className="text-xs font-semibold text-slate-500 uppercase tracking-wider block">
+                    Shipping Photo Camera (1:1 Ratio)
+                  </label>
+                  
+                  <div className="relative overflow-hidden rounded-2xl border border-slate-200 bg-black aspect-square max-w-md mx-auto w-full flex items-center justify-center shadow-xl">
+                    {cameraActive ? (
+                      <video
+                        ref={videoRef}
+                        autoPlay
+                        playsInline
+                        muted
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      <div className="text-slate-500 text-xs flex flex-col items-center gap-2">
+                        <svg className="animate-spin h-6 w-6 text-blue-500" fill="none" viewBox="0 0 24 24">
+                          <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                          <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
+                        </svg>
+                        Starting Camera Feed...
+                      </div>
+                    )}
+                    {/* 1:1 framing grid overlay */}
+                    <div className="absolute inset-0 border border-white/10 pointer-events-none" />
+                    <div className="absolute inset-x-0 top-1/3 border-b border-white/5 pointer-events-none" />
+                    <div className="absolute inset-x-0 top-2/3 border-b border-white/5 pointer-events-none" />
+                    <div className="absolute inset-y-0 left-1/3 border-r border-white/5 pointer-events-none" />
+                    <div className="absolute inset-y-0 left-2/3 border-r border-white/5 pointer-events-none" />
+                  </div>
+                </div>
+
+                {/* Action Card */}
+                <div className="space-y-4 bg-white border border-slate-200 p-5 rounded-2xl shadow-xl">
+                  {message && (
+                    <div
+                      className={`p-3 text-xs rounded-xl border text-center font-semibold ${
+                        message.type === 'success'
+                          ? 'bg-green-50 border-green-200 text-green-700'
+                          : 'bg-red-50 border-red-200 text-red-700'
+                      }`}
+                    >
+                      {message.text}
+                    </div>
+                  )}
+
+                  <button
+                    type="button"
+                    disabled={!cameraActive || submitting}
+                    onClick={handleCaptureAndStore}
+                    className="w-full py-4 px-4 bg-blue-600 hover:bg-blue-500 disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed text-white font-bold rounded-xl text-sm transition-all shadow-lg shadow-blue-500/10 flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    {submitting ? (
+                      <>
+                        <svg className="animate-spin -ml-1 mr-3 h-5 w-5 text-white" fill="none" viewBox="0 0 24 24">
+                          <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                          <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
+                        </svg>
+                        Uploading Photo...
+                      </>
+                    ) : (
+                      <>
+                        <span className="text-base">📸</span> Capture and Store
+                      </>
+                    )}
+                  </button>
+                </div>
+              </>
+            )}
           </>
         )}
 

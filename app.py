@@ -740,35 +740,11 @@ def get_help_guides():
     result = {}
     for guide_id, guide in help_guides_data.HELP_GUIDES.items():
         if guide_id == 'rms-scanner' or guide.get('owner') == username:
-            # Unlocked and decrypted for current user or shared scanner tool
+            # Only return available documentation for the currently logged-in user and shared scanner
             g_copy = dict(guide)
             g_copy['is_locked'] = False
             g_copy['is_current_user'] = (guide.get('owner') == username)
             result[guide_id] = g_copy
-        else:
-            # Cryptographically encrypted & locked for other users
-            owner = guide.get('owner')
-            owner_pwd = USERS.get(owner, {}).get('password', '')
-            sensitive_payload = {
-                'overview': guide.get('overview'),
-                'parts': guide.get('parts')
-            }
-            crypto_meta = help_guides_data.encrypt_payload(sensitive_payload, owner_pwd)
-            result[guide_id] = {
-                'id': guide['id'],
-                'title': guide['title'],
-                'subtitle': guide.get('subtitle', ''),
-                'owner': owner,
-                'role': guide.get('role', ''),
-                'badge': guide.get('badge', ''),
-                'icon': guide.get('icon', '📖'),
-                'pdf_filename': guide.get('pdf_filename', ''),
-                'is_locked': True,
-                'is_current_user': False,
-                'cipher_algo': crypto_meta['cipher_algo'],
-                'cipher_preview': crypto_meta['cipher_preview'],
-                'encrypted_blob': crypto_meta['encrypted_blob']
-            }
             
     return jsonify({
         'current_user': username,

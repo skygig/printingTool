@@ -768,11 +768,10 @@ window.addEventListener('DOMContentLoaded', () => {
         });
     }
 
-    // Page Switching (Dashboard, Receiving, Order Entry & Help Tabs)
+    // Page Switching (Dashboard, Receiving & Order Entry Tabs; Help from nav)
     const tabDashboard = document.getElementById('tab-dashboard');
     const tabReceiving = document.getElementById('tab-receiving');
     const tabOrderEntry = document.getElementById('tab-order-entry');
-    const tabHelp = document.getElementById('tab-help');
     const btnHelpNav = document.getElementById('btn-help-nav');
     const pageDashboard = document.getElementById('dashboard-page');
     const pageReceiving = document.getElementById('receiving-page');
@@ -782,13 +781,24 @@ window.addEventListener('DOMContentLoaded', () => {
     const orderEntryForm = document.getElementById('order-entry-form');
 
     function switchTab(activeTab, activePage) {
-        [tabDashboard, tabReceiving, tabOrderEntry, tabHelp].forEach(t => {
+        [tabDashboard, tabReceiving, tabOrderEntry].forEach(t => {
             if (t) t.classList.remove('active');
         });
+        if (btnHelpNav) {
+            if (activePage === pageHelp) {
+                btnHelpNav.classList.add('active');
+            } else {
+                btnHelpNav.classList.remove('active');
+            }
+        }
         [pageDashboard, pageReceiving, pageOrderEntry, pageHelp].forEach(p => {
             if (p) p.classList.add('hidden');
         });
-        if (activeTab) activeTab.classList.add('active');
+        const recDropdown = document.getElementById('scans-dropdown-menu');
+        if (recDropdown) recDropdown.classList.add('hidden');
+        const shipDropdown = document.getElementById('shipping-scans-dropdown-menu');
+        if (shipDropdown) shipDropdown.classList.add('hidden');
+        if (activeTab && activeTab !== btnHelpNav) activeTab.classList.add('active');
         if (activePage) activePage.classList.remove('hidden');
     }
 
@@ -807,16 +817,9 @@ window.addEventListener('DOMContentLoaded', () => {
             prefillOrderEntryDefaults();
         });
 
-        if (tabHelp) {
-            tabHelp.addEventListener('click', () => {
-                switchTab(tabHelp, pageHelp);
-                loadHelpGuides();
-            });
-        }
-
         if (btnHelpNav) {
             btnHelpNav.addEventListener('click', () => {
-                switchTab(tabHelp, pageHelp);
+                switchTab(btnHelpNav, pageHelp);
                 loadHelpGuides();
             });
         }
@@ -907,13 +910,24 @@ window.addEventListener('DOMContentLoaded', () => {
     const btnCheckScansDropdown = document.getElementById('btn-check-scans-dropdown');
     if (btnCheckScansDropdown) btnCheckScansDropdown.addEventListener('click', toggleScansDropdown);
 
+    const btnCheckShippingScansDropdown = document.getElementById('btn-check-shipping-scans-dropdown');
+    if (btnCheckShippingScansDropdown) btnCheckShippingScansDropdown.addEventListener('click', toggleShippingScansDropdown);
+
     // Close scans dropdown if clicked outside
     document.addEventListener('click', (e) => {
-        const dropdown = document.getElementById('scans-dropdown-menu');
-        const btn = document.getElementById('btn-check-scans-dropdown');
-        if (dropdown && !dropdown.classList.contains('hidden')) {
-            if (e.target !== btn && !btn.contains(e.target) && e.target !== dropdown && !dropdown.contains(e.target)) {
-                dropdown.classList.add('hidden');
+        const recDropdown = document.getElementById('scans-dropdown-menu');
+        const recBtn = document.getElementById('btn-check-scans-dropdown');
+        if (recDropdown && !recDropdown.classList.contains('hidden')) {
+            if (e.target !== recBtn && !recBtn.contains(e.target) && e.target !== recDropdown && !recDropdown.contains(e.target)) {
+                recDropdown.classList.add('hidden');
+            }
+        }
+
+        const shipDropdown = document.getElementById('shipping-scans-dropdown-menu');
+        const shipBtn = document.getElementById('btn-check-shipping-scans-dropdown');
+        if (shipDropdown && !shipDropdown.classList.contains('hidden')) {
+            if (e.target !== shipBtn && !shipBtn.contains(e.target) && e.target !== shipDropdown && !shipDropdown.contains(e.target)) {
+                shipDropdown.classList.add('hidden');
             }
         }
     });
@@ -1417,6 +1431,8 @@ function selectRow(record, trElement) {
     // Reveal editor panel, hide empty state
     emptyState.classList.add('hidden');
     editorContent.classList.remove('hidden');
+    const shipDropdown = document.getElementById('shipping-scans-dropdown-menu');
+    if (shipDropdown) shipDropdown.classList.add('hidden');
     
     // Get all records in the group
     let groupRecords = [record];
@@ -3573,11 +3589,20 @@ function handleReceivingSelectAllChange(e) {
     // No-op
 }
 
-// Toggle recent scans list as a dropdown
-function toggleScansDropdown() {
-    const dropdown = document.getElementById('scans-dropdown-menu');
-    const btn = document.getElementById('btn-check-scans-dropdown');
-    if (!dropdown) return;
+// Toggle recent scans list as a dropdown (shared for receiving & shipping)
+function handleScansDropdownToggle(btnId, dropdownId, trackingInputId) {
+    const dropdown = document.getElementById(dropdownId);
+    const btn = document.getElementById(btnId);
+    const trackingInput = document.getElementById(trackingInputId);
+    if (!dropdown || !btn) return;
+    
+    // Close other scan dropdowns
+    ['scans-dropdown-menu', 'shipping-scans-dropdown-menu'].forEach(id => {
+        if (id !== dropdownId) {
+            const other = document.getElementById(id);
+            if (other) other.classList.add('hidden');
+        }
+    });
     
     if (!dropdown.classList.contains('hidden')) {
         dropdown.classList.add('hidden');
@@ -3613,7 +3638,6 @@ function toggleScansDropdown() {
                     `;
                     
                     item.addEventListener('click', () => {
-                        const trackingInput = document.getElementById('rec-tracking');
                         if (trackingInput) {
                             trackingInput.value = scan.trackingId;
                             trackingInput.dispatchEvent(new Event('input'));
@@ -3642,6 +3666,14 @@ function toggleScansDropdown() {
             console.error("Error fetching scans:", err);
             showToast("Fetch Failed", "Could not load scans from database.", null, true);
         });
+}
+
+function toggleScansDropdown() {
+    handleScansDropdownToggle('btn-check-scans-dropdown', 'scans-dropdown-menu', 'rec-tracking');
+}
+
+function toggleShippingScansDropdown() {
+    handleScansDropdownToggle('btn-check-shipping-scans-dropdown', 'shipping-scans-dropdown-menu', 'outbound_tracking');
 }
 
 // On clicking "Receive Selected"
@@ -4743,7 +4775,7 @@ function loadHelpGuides(force = false) {
         canvas.innerHTML = `
             <div style="padding: 40px; text-align: center; color: var(--text-secondary);">
                 <div class="user-pulse" style="margin: 0 auto 12px auto; width: 12px; height: 12px;"></div>
-                <div>Loading documentation and decrypting authorized guides...</div>
+                <div>Loading documentation and preparing guides...</div>
             </div>
         `;
     }
@@ -4794,15 +4826,9 @@ function updateHelpUserStatus(data) {
     if (!badgeText) return;
 
     const guides = data.guides || {};
-    let unlockedCount = 0;
-    let lockedCount = 0;
-    Object.values(guides).forEach(g => {
-        if (g.is_locked) lockedCount++;
-        else unlockedCount++;
-    });
-
+    const count = Object.keys(guides).length;
     const username = data.current_user || currentUsername || 'User';
-    badgeText.innerHTML = `Signed in as: <strong>${escapeHtml(username)}</strong> • 🔓 <strong>${unlockedCount}</strong> Unlocked • 🔒 <strong>${lockedCount}</strong> Encrypted`;
+    badgeText.innerHTML = `Signed in as: <strong>${escapeHtml(username)}</strong> • 📘 <strong>${count}</strong> Available ${count === 1 ? 'Guide' : 'Guides'}`;
 }
 
 function renderGuideRibbon() {
@@ -4824,21 +4850,21 @@ function renderGuideRibbon() {
     ribbon.innerHTML = sortedIds.map(id => {
         const g = guides[id];
         const isActive = (id === activeGuideId);
-        const isCurrent = (id === currentUser);
+        const isCurrent = (id === currentUser || g.is_current_user);
         const isScanner = (id === 'rms-scanner');
         const isLocked = !!g.is_locked;
 
-        let statusClass = 'tag-locked';
-        let statusText = 'Encrypted 🔒';
-        if (isCurrent) {
-            statusClass = 'tag-active';
-            statusText = 'Active User';
-        } else if (isScanner) {
+        let statusClass = 'tag-active';
+        let statusText = 'Your Guide';
+        if (isScanner) {
             statusClass = 'tag-shared';
             statusText = 'Shared Tool';
-        } else if (!isLocked) {
+        } else if (isCurrent) {
             statusClass = 'tag-active';
-            statusText = 'Unlocked 🔓';
+            statusText = 'Active User';
+        } else if (isLocked) {
+            statusClass = 'tag-locked';
+            statusText = 'Locked';
         }
 
         const roleDisplay = g.role ? (g.role === 'admin' ? 'Administrator' : (g.role === 'employee' ? 'Staff Employee' : 'Mobile Companion')) : '';
@@ -4883,22 +4909,21 @@ function renderActiveGuide() {
     if (sideIcon) sideIcon.textContent = guide.icon || '📘';
     if (sideTitle) sideTitle.textContent = guide.title;
     if (sideRole) {
+        sideRole.style.background = '';
+        sideRole.style.color = '';
+        sideRole.className = 'sidebar-role-badge';
         if (guide.is_locked) {
             sideRole.textContent = '🔒 Encrypted';
-            sideRole.style.background = 'rgba(245, 158, 11, 0.2)';
-            sideRole.style.color = '#fcd34d';
+            sideRole.classList.add('role-locked');
         } else if (guide.is_current_user) {
             sideRole.textContent = 'Your Active Guide 🔓';
-            sideRole.style.background = 'rgba(16, 185, 129, 0.2)';
-            sideRole.style.color = '#6ee7b7';
+            sideRole.classList.add('role-active');
         } else if (guide.id === 'rms-scanner') {
             sideRole.textContent = 'Companion Mobile App 📱';
-            sideRole.style.background = 'rgba(59, 130, 246, 0.2)';
-            sideRole.style.color = '#93c5fd';
+            sideRole.classList.add('role-shared');
         } else {
             sideRole.textContent = 'Unlocked 🔓';
-            sideRole.style.background = 'rgba(16, 185, 129, 0.2)';
-            sideRole.style.color = '#6ee7b7';
+            sideRole.classList.add('role-active');
         }
     }
 
@@ -5076,12 +5101,6 @@ function renderActiveGuide() {
                             <button class="btn-copy-cred" onclick="copyCredText('${escapeHtml(guide.credentials.password)}', this)">📋 Copy</button>
                         </div>
                     </div>
-                    <div class="cred-item">
-                        <span class="cred-label">Live Cloud Sync</span>
-                        <div class="cred-value-wrap">
-                            <span class="cred-value" style="color: #93c5fd;">Active MongoDB / Scanner Cloud</span>
-                        </div>
-                    </div>
                 </div>
             </section>
         `;
@@ -5216,7 +5235,6 @@ function renderActiveGuide() {
 function initHelpSearchAndFilters() {
     const searchInput = document.getElementById('help-search-input');
     const searchClear = document.getElementById('help-search-clear');
-    const filterContainer = document.getElementById('help-filter-chips');
 
     if (searchInput && !searchInput.dataset.initialized) {
         searchInput.dataset.initialized = 'true';
@@ -5244,72 +5262,28 @@ function initHelpSearchAndFilters() {
             }
         });
     }
-
-    if (filterContainer && !filterContainer.dataset.initialized) {
-        filterContainer.dataset.initialized = 'true';
-        filterContainer.querySelectorAll('.filter-chip').forEach(chip => {
-            chip.addEventListener('click', () => {
-                filterContainer.querySelectorAll('.filter-chip').forEach(c => c.classList.remove('active'));
-                chip.classList.add('active');
-                activeHelpFilter = chip.getAttribute('data-filter') || 'all';
-                applyHelpFiltersAndSearch();
-            });
-        });
-    }
 }
 
 function applyHelpFiltersAndSearch() {
     const canvas = document.getElementById('help-content-canvas');
-    const stats = document.getElementById('help-search-stats');
     if (!canvas) return;
 
     const cards = canvas.querySelectorAll('.searchable-card, .guide-step-card, .guide-overview-card');
     const query = (currentHelpSearchQuery || '').toLowerCase();
-    const filter = activeHelpFilter || 'all';
-
-    let totalVisible = 0;
-    let totalCards = cards.length;
-
-    // Filter keywords mapping
-    const filterKeywords = {
-        'shipping': ['ship', 'outbound', 'box', 'weight', 'dimension', 'carrier', 'tracking', 'label', 'packing slip', 'accepted', 'commercial invoice'],
-        'receiving': ['receiv', 'inbound', 'delivery', 'courier', 'scan', 'paperwork', 'capture document'],
-        'invoicing': ['invoice', 'payment', 'receivable', 'payable', 'check', 'ach', 'wire', 'amount'],
-        'order-entry': ['order entry', 'customer', 'vendor', 'new order', 'line number', 'contact', 'address'],
-        'scanner': ['scanner', 'phone', 'barcode', 'qr', 'camera', 'check scans', 'mobile'],
-        'troubleshooting': ['troubleshoot', 'issue', 'fail', 'error', 'locked', 'program', 'excel', 'empty', 'cannot']
-    };
 
     cards.forEach(card => {
         const text = (card.textContent || '').toLowerCase();
-        let matchesFilter = true;
         let matchesQuery = true;
-
-        if (filter !== 'all') {
-            const keywords = filterKeywords[filter] || [];
-            matchesFilter = keywords.some(k => text.includes(k));
-        }
-
         if (query) {
             matchesQuery = text.includes(query);
         }
 
-        if (matchesFilter && matchesQuery) {
+        if (matchesQuery) {
             card.style.display = '';
-            totalVisible++;
         } else {
             card.style.display = 'none';
         }
     });
-
-    if (stats) {
-        if (query || filter !== 'all') {
-            stats.classList.remove('hidden');
-            stats.innerHTML = `Showing <strong>${totalVisible}</strong> of ${totalCards} instructions matching "${query ? escapeHtml(query) : filter}"`;
-        } else {
-            stats.classList.add('hidden');
-        }
-    }
 }
 
 function copyCredText(text, btn) {

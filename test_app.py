@@ -840,6 +840,20 @@ class TestDocumentGeneratorApp(unittest.TestCase):
         self.assertEqual(len(res_data['captures']), 1)
         self.assertEqual(res_data['captures'][0]['id'], '64b0f9f3f9f3f9f3f9f3f9f3')
         print("  /api/shipping-captures GET verified.")
+
+        # Test GET /api/check-scans
+        mock_fetch.return_value = {
+            'success': True,
+            'captures': [mock_doc],
+            'scans': [{'trackingId': '1Z9999999999999999', 'scannedAt': '2026-09-25T03:30:00'}]
+        }
+        res_scans = self.app.get('/api/check-scans')
+        self.assertEqual(res_scans.status_code, 200)
+        scans_data = json.loads(res_scans.data)
+        self.assertTrue(scans_data['success'])
+        self.assertEqual(len(scans_data['scans']), 1)
+        self.assertEqual(scans_data['scans'][0]['trackingId'], '1Z9999999999999999')
+        print("  /api/check-scans GET verified.")
         
         # 2. Test POST /api/link-shipping-images
         # Mock os.makedirs, openpyxl, and open to prevent actual file writes
@@ -1206,17 +1220,11 @@ class TestDocumentGeneratorApp(unittest.TestCase):
         self.assertFalse(guides['rms-scanner']['is_locked'])
         self.assertIn('parts', guides['rms-scanner'])
         
-        # warehouse and raj must be LOCKED and cryptographically encrypted
-        self.assertIn('warehouse', guides)
-        self.assertTrue(guides['warehouse']['is_locked'])
-        self.assertNotIn('parts', guides['warehouse'])
-        self.assertIn('encrypted_blob', guides['warehouse'])
-        self.assertIn('cipher_preview', guides['warehouse'])
-        
-        self.assertIn('raj', guides)
-        self.assertTrue(guides['raj']['is_locked'])
-        self.assertNotIn('parts', guides['raj'])
-        self.assertIn('encrypted_blob', guides['raj'])
+        # warehouse, raj, and sales must NOT be returned for accounting user
+        self.assertEqual(len(guides), 2)
+        self.assertNotIn('warehouse', guides)
+        self.assertNotIn('raj', guides)
+        self.assertNotIn('sales', guides)
         
         # 3. Test unlocking warehouse guide via /api/help-guides/unlock
         # Wrong password -> 403
@@ -1255,9 +1263,14 @@ class TestDocumentGeneratorApp(unittest.TestCase):
         self.assertEqual(res_raj.status_code, 200)
         data_raj = json.loads(res_raj.data)
         guides_raj = data_raj.get('guides', {})
+        self.assertEqual(len(guides_raj), 2)
+        self.assertIn('raj', guides_raj)
         self.assertFalse(guides_raj['raj']['is_locked'])
         self.assertTrue(guides_raj['raj']['is_current_user'])
-        self.assertTrue(guides_raj['accounting']['is_locked'])
+        self.assertIn('rms-scanner', guides_raj)
+        self.assertNotIn('accounting', guides_raj)
+        self.assertNotIn('warehouse', guides_raj)
+        self.assertNotIn('sales', guides_raj)
         
         # raj (admin) can download any guide
         res_admin_dl = self.app.get('/api/user-guides/download/accounting')
