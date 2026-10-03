@@ -624,6 +624,10 @@ textarea {
 }
 
 /* Generated Documents List styling */
+.generated-section {
+    scroll-margin-top: 80px;
+}
+
 .docs-list-container {
     max-height: 250px;
     overflow-y: auto;

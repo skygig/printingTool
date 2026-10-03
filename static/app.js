@@ -1631,7 +1631,7 @@ function selectRow(record, trElement) {
             });
         }
 
-        // Accepted checkbox validation logic: ensure an image is captured and all input fields in item details have values
+        // Accepted checkbox validation logic: ensure all input fields in item details have values
         const acceptedCb = card.querySelector('.item-accepted-checkbox');
         if (acceptedCb) {
             const cardInputs = card.querySelectorAll('input:not([type="hidden"]):not([type="checkbox"])');
@@ -1643,16 +1643,6 @@ function selectRow(record, trElement) {
                     cardInputs.forEach(input => input.classList.remove('input-error'));
                     if (captureBtn) captureBtn.classList.remove('input-error');
 
-                    // Check if an image is captured/linked for this item
-                    const linkedList = card.querySelector('.item-linked-images-list');
-                    const hasCapturedImage = (item.captures && item.captures.length > 0) || (linkedList && linkedList.children.length > 0);
-                    
-                    let imageMissing = false;
-                    if (!hasCapturedImage) {
-                        imageMissing = true;
-                        if (captureBtn) captureBtn.classList.add('input-error');
-                    }
-
                     let blankFound = false;
                     cardInputs.forEach(input => {
                         if (!input.value || input.value.trim() === '') {
@@ -1661,15 +1651,9 @@ function selectRow(record, trElement) {
                         }
                     });
 
-                    if (imageMissing || blankFound) {
+                    if (blankFound) {
                         acceptedCb.checked = false;
-                        if (imageMissing && blankFound) {
-                            showToast("Incomplete Item Details", "Please capture an image and fill in all missing input fields before accepting.", null, true);
-                        } else if (imageMissing) {
-                            showToast("Image Required", "Please capture an image for this item before checking Accepted.", null, true);
-                        } else {
-                            showToast("Incomplete Item Details", "Please fill in all input fields in item details before accepting.", null, true);
-                        }
+                        showToast("Incomplete Item Details", "Please fill in all input fields in item details before accepting.", null, true);
                     }
                 } else {
                     // Unchecking removes error outlines for this card
@@ -1874,7 +1858,19 @@ function handleFormSubmit(e) {
         
         if (data.success) {
             showToast("Success", "All three files generated successfully in your Outputs folder!", data.files);
-            loadGeneratedFiles(selectedRecord); // Load only files matching the current record
+            const scrollToDocs = () => {
+                const genSection = document.getElementById('generated-section') || document.querySelector('.generated-section');
+                if (genSection) {
+                    genSection.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                }
+            };
+            scrollToDocs();
+            const loadPromise = loadGeneratedFiles(selectedRecord);
+            if (loadPromise && typeof loadPromise.then === 'function') {
+                loadPromise.then(() => {
+                    setTimeout(scrollToDocs, 100);
+                });
+            }
         } else {
             showToast("Generation Error", data.error || "Failed to generate documents", null, true);
         }
@@ -2326,7 +2322,7 @@ function renderLinkedImages(record) {
 function loadGeneratedFiles(record = null) {
     if (!record) {
         docsList.innerHTML = `<li class="empty-list-msg">No documents generated yet.</li>`;
-        return;
+        return Promise.resolve();
     }
     
     const customerPoVal = inputCustomerPo.value.trim();
@@ -2336,7 +2332,7 @@ function loadGeneratedFiles(record = null) {
     const cleanRms = rmsPoVal.replace(/[^a-zA-Z0-9\-_]/g, '');
     const suffix = `_${cleanPo}_${cleanRms}`;
     
-    fetch('/api/generated-files')
+    return fetch('/api/generated-files')
         .then(res => res.json())
         .then(files => {
             if (!files || files.length === 0) {
