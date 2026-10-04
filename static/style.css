@@ -3056,5 +3056,17 @@ body.light-theme .btn-copy-cred:hover {
     background: #e2e8f0;
 }
 
+/* Order Entry PDF Extraction Drag & Drop */
+.order-entry-section.drag-over {
+    border: 2px dashed var(--primary-color, #6366f1) !important;
+    background: rgba(99, 102, 241, 0.04) !important;
+}
 
+#btn-extract-po-pdf {
+    transition: all 0.2s ease;
+}
 
+#btn-extract-po-pdf:hover {
+    transform: translateY(-1px);
+    box-shadow: 0 4px 12px rgba(99, 102, 241, 0.15);
+}

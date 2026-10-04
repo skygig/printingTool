@@ -1280,6 +1280,363 @@ class TestDocumentGeneratorApp(unittest.TestCase):
         self.app.post('/api/logout')
         print("  Help Guides endpoint, encryption, locking and PDF downloads test passed successfully!")
 
+    def test_new_format_warehouse_tracking_sheet_detection_and_parsing(self):
+        """Test detection and parsing of the new 40-column Formatted_Warehouse_Tracking_sheet_1.xlsx format."""
+        print("Testing Formatted_Warehouse_Tracking_sheet_1.xlsx detection and parsing...")
+        import openpyxl
+        import app as app_module
+
+        file_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'Formatted_Warehouse_Tracking_sheet_1.xlsx')
+        self.assertTrue(os.path.exists(file_path), "Formatted_Warehouse_Tracking_sheet_1.xlsx must exist")
+
+        wb = openpyxl.load_workbook(file_path, read_only=True)
+        sheet = wb['Main']
+        fmt, detected_header = app_module.detect_sheet_format(sheet, 1)
+        wb.close()
+
+        self.assertEqual(fmt, 'NEW_FORMAT', "Sheet should be detected as NEW_FORMAT")
+        self.assertEqual(detected_header, 2, "Effective header row for new format should be Row 2")
+
+        records = app_module.parse_excel_database(file_path, 'Main', 2)
+        self.assertEqual(len(records), 602, f"Expected 602 records, got {len(records)}")
+
+        # Verify oldest record fields (Row 3 in Excel, at end of reversed list)
+        row3_rec = records[-1]
+        self.assertEqual(row3_rec['row_id'], 3)
+        self.assertTrue(bool(row3_rec.get('customer')), "customer should be populated")
+        self.assertTrue(bool(row3_rec.get('customer_po')), "customer_po should be populated")
+        self.assertTrue(bool(row3_rec.get('rms_po')), "rms_po should be populated")
+        self.assertIn('row_hash', row3_rec)
+        self.assertTrue(bool(row3_rec['row_hash']), "row_hash should be populated")
+
+        # Verify OCC hash consistency
+        wb2 = openpyxl.load_workbook(file_path, data_only=True)
+        sheet2 = wb2['Main']
+        b_i, p_i, r_i = app_module.ensure_receiving_headers_excel(sheet2, 2)
+        for rec in records[:15]:
+            current = app_module.get_excel_row_record(sheet2, rec['row_id'], b_i, p_i, r_i, 2)
+            calc_hash = app_module.calculate_record_hash(current)
+            self.assertEqual(rec['row_hash'], calc_hash, f"Hash mismatch on row {rec['row_id']}")
+        wb2.close()
+        print("  Formatted_Warehouse_Tracking_sheet_1.xlsx parsing and hash consistency verified successfully!")
+
+    def test_new_format_record_update_and_occ(self):
+        """Test updating fields in Formatted_Warehouse_Tracking_sheet_1.xlsx with row hash verification."""
+        print("Testing record updates in Formatted_Warehouse_Tracking_sheet_1.xlsx...")
+        import shutil
+        import openpyxl
+        import app as app_module
+
+        src_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'Formatted_Warehouse_Tracking_sheet_1.xlsx')
+        temp_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'test_temp_formatted.xlsx')
+        shutil.copyfile(src_path, temp_path)
+
+        try:
+            records = app_module.parse_excel_database(temp_path, 'Main', 2)
+            first_rec = records[0]
+            target_row_id = first_rec['row_id']
+            orig_hash = first_rec['row_hash']
+
+            # 1. Update receiving, shipping, and accounting fields
+            update_payload = {
+                'row_id': target_row_id,
+                'row_hash': orig_hash,
+                'received_date': '09/01/2026',
+                'inbound_carrier': 'FEDEX GROUND',
+                'inbound_tracking': 'TRK-IN-8899',
+                'inbound_l': 12,
+                'inbound_w': 10,
+                'inbound_h': 8,
+                'inbound_weight': 25,
+                'receiving_notes': 'Received in good condition',
+                'outbound_carrier': 'UPS AIR',
+                'outbound_tracking': '1Z999999999',
+                'crating_charges': 75.0,
+                'invoice_date': '09/03/2026',
+                'invoice_number': 'INV-9090',
+            }
+
+            app_module.update_excel_records(temp_path, 'Main', 2, [update_payload])
+
+            # 2. Inspect Excel workbook directly
+            wb = openpyxl.load_workbook(temp_path)
+            sheet = wb['Main']
+
+            # Col 22: Recieved Date
+            self.assertEqual(str(sheet.cell(row=target_row_id, column=22).value), '09/01/2026')
+            # Col 23: Carrier (Receiving)
+            self.assertEqual(str(sheet.cell(row=target_row_id, column=23).value), 'FEDEX GROUND')
+            # Col 24: Trackin/Pro# (Receiving)
+            self.assertEqual(str(sheet.cell(row=target_row_id, column=24).value), 'TRK-IN-8899')
+            # Col 25: L
+            self.assertEqual(sheet.cell(row=target_row_id, column=25).value, 12)
+            # Col 28: Weight
+            self.assertEqual(sheet.cell(row=target_row_id, column=28).value, 25)
+            # Col 29: Notes (Receiving)
+            self.assertEqual(str(sheet.cell(row=target_row_id, column=29).value), 'Received in good condition')
+            # Col 34: Carrier (Shipping)
+            self.assertEqual(str(sheet.cell(row=target_row_id, column=34).value), 'UPS AIR')
+            # Col 35: Tracking (Shipping)
+            self.assertEqual(str(sheet.cell(row=target_row_id, column=35).value), '1Z999999999')
+            # Col 39: Packaginging/ Handling charges
+            self.assertEqual(sheet.cell(row=target_row_id, column=39).value, 75.0)
+            # Col 40: Invoice Status
+            self.assertEqual(str(sheet.cell(row=target_row_id, column=40).value), 'Invoiced')
+
+            wb.close()
+
+            # 3. Verify OCC: trying to apply update with stale orig_hash should fail
+            with self.assertRaises(Exception) as ctx:
+                app_module.update_excel_records(temp_path, 'Main', 2, [{
+                    'row_id': target_row_id,
+                    'row_hash': orig_hash,
+                    'inbound_carrier': 'OTHER'
+                }])
+            self.assertIn("has been modified by another user", str(ctx.exception))
+
+            print("  Record updates in Formatted_Warehouse_Tracking_sheet_1.xlsx verified successfully!")
+        finally:
+            if os.path.exists(temp_path):
+                os.remove(temp_path)
+
+    def test_new_format_save_order(self):
+        """Test creating an order in Formatted_Warehouse_Tracking_sheet_1.xlsx via /api/save-order."""
+        print("Testing /api/save-order on Formatted_Warehouse_Tracking_sheet_1.xlsx...")
+        import shutil
+        import openpyxl
+        import app as app_module
+
+        src_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'Formatted_Warehouse_Tracking_sheet_1.xlsx')
+        temp_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'test_temp_save_order_fmt.xlsx')
+        shutil.copyfile(src_path, temp_path)
+
+        old_path = app_module.CURRENT_DB_PATH
+        old_name = app_module.CURRENT_DB_NAME
+        old_sheet = app_module.CURRENT_SHEET
+        old_header = app_module.CURRENT_HEADER_ROW
+
+        try:
+            app_module.CURRENT_DB_PATH = temp_path
+            app_module.CURRENT_DB_NAME = 'test_temp_save_order_fmt.xlsx'
+            app_module.CURRENT_SHEET = 'Main'
+            app_module.CURRENT_HEADER_ROW = 2
+
+            payload = {
+                'customer': 'Siemens Energy',
+                'customer_po': 'SIE-PO-2026',
+                'outbound_date': '09/10/2026',
+                'ship_to': 'Berlin, Germany',
+                'customer_contact': 'procurement@siemens.com',
+                'items': [
+                    {
+                        'line_num': '1',
+                        'desc': 'TURBINE BLADE',
+                        'qty': '4',
+                        'part_no': 'TB-8800',
+                        'manufacturer': 'Siemens',
+                        'vendor': 'Precision Aero',
+                        'rms_po': 'RMS-7701',
+                        'vendor_po': 'VPO-5544',
+                        'rms_order_date': '09/08/2026',
+                        'rms_need_by_date': '09/20/2026',
+                    }
+                ]
+            }
+
+            response = self.app.post('/api/save-order', data=json.dumps(payload), content_type='application/json')
+            self.assertEqual(response.status_code, 200)
+            res_json = json.loads(response.data)
+            self.assertTrue(res_json.get('success'))
+
+            wb = openpyxl.load_workbook(temp_path)
+            sheet = wb['Main']
+
+            # Find the new row (last row)
+            new_row_idx = sheet.max_row
+            # 602 initial data rows + 2 header rows = row 604 was the last original data row.
+            self.assertGreaterEqual(new_row_idx, 605)
+
+            # Col 1: Customer PO Date
+            self.assertEqual(str(sheet.cell(row=new_row_idx, column=1).value), '09/10/2026')
+            # Col 2: Customer
+            self.assertEqual(str(sheet.cell(row=new_row_idx, column=2).value), 'Siemens Energy')
+            # Col 3: Customer P.O
+            self.assertEqual(str(sheet.cell(row=new_row_idx, column=3).value), 'SIE-PO-2026')
+            # Col 4: Line #
+            self.assertEqual(str(sheet.cell(row=new_row_idx, column=4).value), '1')
+            # Col 5: Description (Customer)
+            self.assertEqual(str(sheet.cell(row=new_row_idx, column=5).value), 'TURBINE BLADE')
+            # Col 6: QTY (Customer)
+            self.assertEqual(sheet.cell(row=new_row_idx, column=6).value, 4)
+            # Col 7: Ship To
+            self.assertEqual(str(sheet.cell(row=new_row_idx, column=7).value), 'Berlin, Germany')
+            # Col 8: Customer contact
+            self.assertEqual(str(sheet.cell(row=new_row_idx, column=8).value), 'procurement@siemens.com')
+            # Col 11: RMS P.O Date
+            self.assertEqual(str(sheet.cell(row=new_row_idx, column=11).value), '09/08/2026')
+            # Col 12: RMS P.O
+            self.assertEqual(str(sheet.cell(row=new_row_idx, column=12).value), 'RMS-7701')
+            # Col 14: Description (RMS)
+            self.assertEqual(str(sheet.cell(row=new_row_idx, column=14).value), 'TURBINE BLADE')
+            # Col 15: QTY (RMS)
+            self.assertEqual(sheet.cell(row=new_row_idx, column=15).value, 4)
+            # Col 16: Part No.
+            self.assertEqual(str(sheet.cell(row=new_row_idx, column=16).value), 'TB-8800')
+            # Col 17: Manufacturer
+            self.assertEqual(str(sheet.cell(row=new_row_idx, column=17).value), 'Siemens')
+            # Col 18: Vendor
+            self.assertEqual(str(sheet.cell(row=new_row_idx, column=18).value), 'Precision Aero')
+            # Col 19: Promise date (RMS)
+            self.assertEqual(str(sheet.cell(row=new_row_idx, column=19).value), '09/20/2026')
+
+            # Vendor P.O. header must be on Row 2
+            vpo_col = None
+            for c in range(1, sheet.max_column + 1):
+                if 'vendor p.o' in str(sheet.cell(row=2, column=c).value or '').lower():
+                    vpo_col = c
+                    break
+            self.assertIsNotNone(vpo_col, "Vendor P.O header should be added to Row 2")
+            self.assertEqual(str(sheet.cell(row=new_row_idx, column=vpo_col).value), 'VPO-5544')
+
+            wb.close()
+            print("  /api/save-order on Formatted_Warehouse_Tracking_sheet_1.xlsx verified successfully!")
+        finally:
+            app_module.CURRENT_DB_PATH = old_path
+            app_module.CURRENT_DB_NAME = old_name
+            app_module.CURRENT_SHEET = old_sheet
+            app_module.CURRENT_HEADER_ROW = old_header
+            if os.path.exists(temp_path):
+                os.remove(temp_path)
+
+    def test_new_format_captures_and_docs_header_placement(self):
+        """Test that captures and receiving documents dynamic headers are placed on Row 2."""
+        print("Testing dynamic header placement on Row 2 for new format...")
+        import openpyxl
+        import app as app_module
+
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.title = "Main"
+        # Row 1: Section headers
+        ws.cell(row=1, column=1, value="Customer P.O")
+        ws.cell(row=1, column=11, value="RMS P.O")
+        # Row 2: 40 Columns
+        for c in range(1, 41):
+            ws.cell(row=2, column=c, value=f"Col {c}")
+
+        fmt, eff_h = app_module.detect_sheet_format(ws, 1)
+        self.assertEqual(eff_h, 2)
+
+        captures_col = app_module.ensure_captures_header_excel(ws, eff_h)
+        self.assertEqual(ws.cell(row=2, column=captures_col).value, "Captures")
+        self.assertIsNone(ws.cell(row=1, column=captures_col).value)
+
+        docs_col = app_module.ensure_receiving_documents_header_excel(ws, eff_h)
+        self.assertEqual(ws.cell(row=2, column=docs_col).value, "receiving documents")
+        self.assertIsNone(ws.cell(row=1, column=docs_col).value)
+        print("  Dynamic header placement on Row 2 verified successfully!")
+
+    def test_extract_ge_po_pdf(self):
+        """Test extracting PO details from GE Purchase Order PDF."""
+        print("Testing /api/extract-po-pdf with GE PO...")
+        ge_pdf_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'sample_pos', 'ge_po_sample.pdf')
+        self.assertTrue(os.path.exists(ge_pdf_path))
+
+        with open(ge_pdf_path, 'rb') as f:
+            from io import BytesIO
+            data = {
+                'file': (BytesIO(f.read()), 'GE_PO_423977703.pdf')
+            }
+            response = self.app.post('/api/extract-po-pdf', data=data, content_type='multipart/form-data')
+
+        self.assertEqual(response.status_code, 200)
+        res = json.loads(response.data)
+        self.assertTrue(res.get('success'))
+        self.assertEqual(res.get('customer'), 'GE')
+        self.assertEqual(res.get('customer_po'), '423977703')
+        self.assertEqual(res.get('received_date'), '12/06/2021')
+        self.assertEqual(res.get('need_by_date'), '12/20/2021')
+        self.assertEqual(res.get('customer_contact'), 'arun.c@ge.com')
+        self.assertIn('4955 Mason Road', res.get('ship_to', ''))
+        self.assertEqual(len(res.get('items', [])), 1)
+
+        item = res['items'][0]
+        self.assertEqual(item.get('line_num'), '1')
+        self.assertEqual(item.get('part_no'), '4881-0302-SVL2')
+        self.assertEqual(item.get('desc'), 'SOLENOID VALVE')
+        self.assertEqual(item.get('qty'), '3')
+        self.assertEqual(item.get('rms_order_date'), '12/06/2021')
+        self.assertEqual(item.get('rms_need_by_date'), '12/20/2021')
+        self.assertEqual(item.get('manufacturer'), 'GE')
+        print("  GE PO extraction verified successfully!")
+
+    def test_extract_jord_po_pdf(self):
+        """Test extracting PO details from Jord Purchase Order PDF."""
+        print("Testing /api/extract-po-pdf with Jord PO...")
+        jord_pdf_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'sample_pos', 'jord_po_sample.pdf')
+        self.assertTrue(os.path.exists(jord_pdf_path))
+
+        with open(jord_pdf_path, 'rb') as f:
+            from io import BytesIO
+            data = {
+                'file': (BytesIO(f.read()), 'Jord_PO_105983.pdf')
+            }
+            response = self.app.post('/api/extract-po-pdf', data=data, content_type='multipart/form-data')
+
+        self.assertEqual(response.status_code, 200)
+        res = json.loads(response.data)
+        self.assertTrue(res.get('success'))
+        self.assertEqual(res.get('customer'), 'Jord')
+        self.assertEqual(res.get('customer_po'), '105983')
+        self.assertEqual(res.get('received_date'), '06/10/2021')
+        self.assertEqual(res.get('need_by_date'), '03/31/2022')
+        self.assertEqual(res.get('customer_contact'), 'LKumara@jordenergy.com.au')
+        self.assertIn('Shanghai', res.get('ship_to', ''))
+        self.assertIn('Huancheng Road', res.get('ship_to', ''))
+        self.assertEqual(len(res.get('items', [])), 3)
+
+        item1 = res['items'][0]
+        self.assertEqual(item1.get('line_num'), '1')
+        self.assertEqual(item1.get('part_no'), '348A5633P0016')
+        self.assertIn('VALVE MANIFOLD', item1.get('desc', ''))
+        self.assertEqual(item1.get('qty'), '36')
+        self.assertEqual(item1.get('rms_order_date'), '06/10/2021')
+        self.assertEqual(item1.get('rms_need_by_date'), '03/31/2022')
+
+        item2 = res['items'][1]
+        self.assertEqual(item2.get('line_num'), '2')
+        self.assertEqual(item2.get('part_no'), '348A5633P0026')
+        self.assertIn('5 VALVE', item2.get('desc', ''))
+        self.assertEqual(item2.get('qty'), '6')
+
+        item3 = res['items'][2]
+        self.assertEqual(item3.get('line_num'), '3')
+        self.assertEqual(item3.get('part_no'), '348A5633P0016')
+        self.assertEqual(item3.get('qty'), '56')
+        print("  Jord PO extraction verified successfully!")
+
+    def test_extract_po_syncs_new_contact_and_address(self):
+        """Test that PO extraction automatically updates customer contact and address if not present."""
+        print("Testing that PO extraction adds contact if not existing...")
+        from po_extractor import extract_and_sync_po
+
+        test_customers = {
+            'GE': {'addresses': ['Old Address'], 'contacts': []},
+            'Jord': {'addresses': [], 'contacts': []}
+        }
+        ge_pdf_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'sample_pos', 'ge_po_sample.pdf')
+        res_ge = extract_and_sync_po(ge_pdf_path, customers_data=test_customers)
+        self.assertIn('arun.c@ge.com', test_customers['GE']['contacts'])
+        self.assertTrue(res_ge['contact_added'])
+
+        jord_pdf_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'sample_pos', 'jord_po_sample.pdf')
+        res_jord = extract_and_sync_po(jord_pdf_path, customers_data=test_customers)
+        self.assertIn('LKumara@jordenergy.com.au', test_customers['Jord']['contacts'])
+        self.assertTrue(res_jord['contact_added'])
+        self.assertTrue(len(test_customers['Jord']['addresses']) > 0)
+        self.assertTrue(res_jord['address_added'])
+        print("  Contact and address auto-sync verified successfully!")
+
 if __name__ == '__main__':
     unittest.main()
 

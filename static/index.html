@@ -1069,12 +1069,26 @@
       <!-- Order Entry Layout -->
       <main id="order-entry-page" class="order-entry-layout hidden">
         <section class="order-entry-section card">
-          <div class="card-header">
-            <h2>New Order Entry</h2>
-            <p class="section-desc">
-              Fill out the details below to add a new record to the loaded
-              database.
-            </p>
+          <div class="card-header oe-header-card">
+            <div>
+              <h2>New Order Entry</h2>
+              <p class="section-desc">
+                Fill out the details below to add a new record to the loaded
+                database.
+              </p>
+            </div>
+            <div class="oe-header-actions" style="display: flex; gap: 10px; align-items: center;">
+              <input type="file" id="oe-po-file-input" accept="application/pdf,.pdf" style="display: none;" />
+              <button
+                type="button"
+                class="btn btn-secondary"
+                id="btn-extract-po-pdf"
+                style="display: inline-flex; align-items: center; gap: 8px; font-weight: 600; font-size: 13.5px; padding: 7px 18px; border-radius: 10px;"
+                title="Select purchase order PDF (GE, Jord, etc.) to automatically extract details"
+              >
+                <span class="btn-icon">📄</span> Extract from PDF
+              </button>
+            </div>
           </div>
 
           <form id="order-entry-form" class="order-form">

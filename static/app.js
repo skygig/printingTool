@@ -873,6 +873,38 @@ window.addEventListener('DOMContentLoaded', () => {
         btnAddOeItem.addEventListener('click', () => addOeItemRow());
     }
 
+    const btnExtractPoPdf = document.getElementById('btn-extract-po-pdf');
+    const oePoFileInput = document.getElementById('oe-po-file-input');
+    if (btnExtractPoPdf && oePoFileInput) {
+        btnExtractPoPdf.addEventListener('click', () => {
+            oePoFileInput.click();
+        });
+        oePoFileInput.addEventListener('change', (e) => {
+            if (e.target.files && e.target.files.length > 0) {
+                handlePoPdfExtraction(e.target.files[0]);
+            }
+        });
+    }
+
+    const oeSectionCard = document.querySelector('.order-entry-section');
+    if (oeSectionCard) {
+        oeSectionCard.addEventListener('dragover', (e) => {
+            e.preventDefault();
+            oeSectionCard.classList.add('drag-over');
+        });
+        oeSectionCard.addEventListener('dragleave', (e) => {
+            e.preventDefault();
+            oeSectionCard.classList.remove('drag-over');
+        });
+        oeSectionCard.addEventListener('drop', (e) => {
+            e.preventDefault();
+            oeSectionCard.classList.remove('drag-over');
+            if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+                handlePoPdfExtraction(e.dataTransfer.files[0]);
+            }
+        });
+    }
+
     if (orderEntryForm) {
         orderEntryForm.addEventListener('submit', handleOrderEntrySubmit);
     }
@@ -2874,8 +2906,23 @@ function updateCustomerDetailsDropdowns(selectAddr = null, selectContact = null)
         addNewAddrOpt.style.color = 'var(--primary-color, #6366f1)';
         oeShipTo.appendChild(addNewAddrOpt);
 
-        if (currentAddrVal && (custData.addresses || []).includes(currentAddrVal)) {
-            oeShipTo.value = currentAddrVal;
+        if (currentAddrVal) {
+            let found = false;
+            for (let i = 0; i < oeShipTo.options.length; i++) {
+                if (oeShipTo.options[i].value === currentAddrVal) {
+                    oeShipTo.value = currentAddrVal;
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) {
+                const newOpt = document.createElement('option');
+                newOpt.value = currentAddrVal;
+                newOpt.textContent = currentAddrVal.length > 80 ? currentAddrVal.substring(0, 80) + '...' : currentAddrVal;
+                newOpt.title = currentAddrVal;
+                oeShipTo.insertBefore(newOpt, addNewAddrOpt);
+                oeShipTo.value = currentAddrVal;
+            }
         } else if (custData.addresses && custData.addresses.length > 0) {
             oeShipTo.value = custData.addresses[0];
         } else {
@@ -2907,8 +2954,22 @@ function updateCustomerDetailsDropdowns(selectAddr = null, selectContact = null)
         addNewContactOpt.style.color = 'var(--primary-color, #6366f1)';
         oeContact.appendChild(addNewContactOpt);
 
-        if (currentContactVal && (custData.contacts || []).includes(currentContactVal)) {
-            oeContact.value = currentContactVal;
+        if (currentContactVal) {
+            let found = false;
+            for (let i = 0; i < oeContact.options.length; i++) {
+                if (oeContact.options[i].value === currentContactVal) {
+                    oeContact.value = currentContactVal;
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) {
+                const newOpt = document.createElement('option');
+                newOpt.value = currentContactVal;
+                newOpt.textContent = currentContactVal;
+                oeContact.insertBefore(newOpt, addNewContactOpt);
+                oeContact.value = currentContactVal;
+            }
         } else if (custData.contacts && custData.contacts.length > 0) {
             oeContact.value = custData.contacts[0];
         } else {
@@ -3131,6 +3192,114 @@ function toggleOeHsCodeVisibility() {
 }
 
 // Order Entry Helper & Handlers
+function handlePoPdfExtraction(file) {
+    if (!file) return;
+    if (!file.name.toLowerCase().endsWith('.pdf') && file.type !== 'application/pdf') {
+        showToast("Invalid File", "Please select a valid PDF purchase order file.", null, true);
+        return;
+    }
+
+    const btnExtract = document.getElementById('btn-extract-po-pdf');
+    const originalBtnText = btnExtract ? btnExtract.innerHTML : '';
+    if (btnExtract) {
+        btnExtract.disabled = true;
+        btnExtract.innerHTML = `<span class="btn-icon">⏳</span> Extracting...`;
+    }
+
+    showToast("Processing PO", "Extracting details from purchase order PDF...", null, false);
+
+    const formData = new FormData();
+    formData.append('file', file);
+
+    fetch('/api/extract-po-pdf', {
+        method: 'POST',
+        body: formData
+    })
+    .then(res => {
+        if (!res.ok) {
+            return res.json().then(errData => {
+                throw new Error(errData.error || `HTTP error ${res.status}`);
+            });
+        }
+        return res.json();
+    })
+    .then(data => {
+        if (!data.success) {
+            throw new Error(data.error || "Failed to extract PO details.");
+        }
+
+        // 1. Update customers data map
+        if (data.customers) {
+            globalCustomersData = data.customers;
+        }
+
+        // 2. Select Customer
+        let targetCust = data.customer || '';
+        const custNames = Object.keys(globalCustomersData);
+        if (targetCust && !custNames.includes(targetCust)) {
+            const matchedKey = custNames.find(c => c.toLowerCase() === targetCust.toLowerCase() || (targetCust.toLowerCase() === 'jord' && c.toLowerCase().startsWith('jord')));
+            if (matchedKey) targetCust = matchedKey;
+        }
+        populateCustomerDropdown(targetCust, data.ship_to, data.customer_contact);
+
+        // 3. Customer PO
+        const custPoInput = document.getElementById('oe-customer-po');
+        if (custPoInput && data.customer_po) {
+            custPoInput.value = data.customer_po;
+        }
+
+        // 4. Received Date (from order date)
+        const recDateInput = document.getElementById('oe-outbound-date');
+        if (recDateInput && data.received_date) {
+            recDateInput.value = data.received_date;
+        }
+
+        // 5. Need by Date
+        const needByInput = document.getElementById('oe-need-by-date');
+        if (needByInput && data.need_by_date) {
+            needByInput.value = data.need_by_date;
+        }
+
+        // 6. Notes
+        const notesInput = document.getElementById('oe-outbound-notes');
+        if (notesInput && data.notes) {
+            notesInput.value = data.notes;
+        }
+
+        // 7. Line Items
+        const tbody = document.getElementById('oe-items-tbody');
+        if (tbody && Array.isArray(data.items) && data.items.length > 0) {
+            tbody.innerHTML = '';
+            data.items.forEach(item => {
+                addOeItemRow(item);
+            });
+        }
+
+        toggleOeHsCodeVisibility();
+
+        let msg = `Extracted PO ${data.customer_po || ''} for ${data.customer || 'Customer'} (${data.items?.length || 0} item${data.items?.length === 1 ? '' : 's'}).`;
+        if (data.contact_added) {
+            msg += ` Added new contact: ${data.customer_contact}.`;
+        }
+        if (data.address_added) {
+            msg += ` Added new ship-to address.`;
+        }
+        showToast("PO Extracted Successfully", msg, null, false);
+    })
+    .catch(err => {
+        console.error("PO PDF extraction error:", err);
+        showToast("Extraction Failed", err.message || "Failed to extract details from PDF.", null, true);
+    })
+    .finally(() => {
+        if (btnExtract) {
+            btnExtract.disabled = false;
+            btnExtract.innerHTML = originalBtnText;
+        }
+        const fileInput = document.getElementById('oe-po-file-input');
+        if (fileInput) fileInput.value = '';
+    });
+}
+
 function prefillOrderEntryDefaults() {
     const inboundDateInput = document.getElementById('oe-inbound-date');
     const outboundDateInput = document.getElementById('oe-outbound-date');
@@ -3242,6 +3411,12 @@ function handleOrderEntrySubmit(e) {
         items.push({
             line_num: lineNum,
             part_received: partReceivedVal,
+            part_no: partNo,
+            desc: desc,
+            qty: qty,
+            manufacturer: manufacturer,
+            vendor: itemVendor,
+            notes: notes,
             hs_code: itemHsCode,
             rms_po: itemRmsPo,
             vendor_po: itemVendorPo,

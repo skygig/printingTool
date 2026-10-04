@@ -10,6 +10,7 @@ from werkzeug.utils import secure_filename
 from docx_generator import generate_docx_labels
 from pdf_generator import generate_printing_slip, generate_commercial_invoice
 import help_guides_data
+from po_extractor import extract_and_sync_po
 
 import pymongo
 from datetime import datetime
@@ -104,6 +105,35 @@ CURRENT_HEADER_ROW = 1
 
 CONFIG_PATH = os.path.join(BASE_DIR, "db_config.json")
 
+def detect_sheet_format(sheet, header_row_idx=1):
+    """
+    Detects whether the sheet follows the NEW_FORMAT (as in Formatted_Warehouse_Tracking_sheet_1.xlsx Main sheet)
+    or OLD_FORMAT (the legacy 34-column layout).
+    Returns (format_type, effective_header_row_idx).
+    """
+    try:
+        max_c = min(sheet.max_column or 0, 45)
+    except Exception:
+        max_c = 40
+        
+    r1 = [str(sheet.cell(row=1, column=c).value or '').strip().lower() for c in range(1, max_c + 1)]
+    r2 = [str(sheet.cell(row=2, column=c).value or '').strip().lower() for c in range(1, max_c + 1)]
+
+    # 1. Row 1 has section headers (e.g. "Customer P.O", "RMS P.O", "WAREHOUSE Receiving")
+    if any('customer p.o' in h for h in r1[:5]) and any('rms' in h for h in r1[8:15]):
+        return 'NEW_FORMAT', 2
+    # 2. Row 2 has the new format column header layout
+    if len(r2) >= 14 and ('customer' in r2[1:3] and any('rms' in h for h in r2[10:14])):
+        return 'NEW_FORMAT', 2
+    # 3. If explicit header row > 1 was requested, inspect that row
+    if header_row_idx and int(header_row_idx) > 1:
+        rh = [str(sheet.cell(row=int(header_row_idx), column=c).value or '').strip().lower() for c in range(1, max_c + 1)]
+        if len(rh) >= 14 and ('customer' in rh[1:3] and any('rms' in h for h in rh[10:14])):
+            return 'NEW_FORMAT', int(header_row_idx)
+
+    return 'OLD_FORMAT', max(1, int(header_row_idx or 1))
+
+
 def load_db_config():
     global CURRENT_DB_NAME, CURRENT_DB_PATH, CURRENT_SHEET, EXCEL_SHEETS, CURRENT_HEADER_ROW
     if os.path.exists(CONFIG_PATH):
@@ -125,11 +155,17 @@ def load_db_config():
             
     # Default fallback if config load fails or config doesn't exist
     if not CURRENT_DB_NAME or not CURRENT_DB_PATH or not os.path.exists(CURRENT_DB_PATH):
-        CURRENT_DB_NAME = "Warehouse_Tracking_sheet_1.xlsx"
-        CURRENT_DB_PATH = os.path.join(BASE_DIR, CURRENT_DB_NAME)
-        CURRENT_SHEET = "Main"
+        if os.path.exists(os.path.join(BASE_DIR, "Formatted_Warehouse_Tracking_sheet_1.xlsx")):
+            CURRENT_DB_NAME = "Formatted_Warehouse_Tracking_sheet_1.xlsx"
+            CURRENT_DB_PATH = os.path.join(BASE_DIR, CURRENT_DB_NAME)
+            CURRENT_SHEET = "Main"
+            CURRENT_HEADER_ROW = 2
+        else:
+            CURRENT_DB_NAME = "Warehouse_Tracking_sheet_1.xlsx"
+            CURRENT_DB_PATH = os.path.join(BASE_DIR, CURRENT_DB_NAME)
+            CURRENT_SHEET = "Main"
+            CURRENT_HEADER_ROW = 1
         EXCEL_SHEETS = ["Main"]
-        CURRENT_HEADER_ROW = 1
 
     # Dynamically discover all sheets in the Excel workbook if file exists
     if CURRENT_DB_PATH and os.path.exists(CURRENT_DB_PATH):
@@ -138,11 +174,16 @@ def load_db_config():
             try:
                 wb = openpyxl.load_workbook(CURRENT_DB_PATH, read_only=True)
                 actual_sheets = wb.sheetnames
-                wb.close()
                 if actual_sheets:
                     EXCEL_SHEETS = actual_sheets
                     if not CURRENT_SHEET or CURRENT_SHEET not in EXCEL_SHEETS:
-                        CURRENT_SHEET = EXCEL_SHEETS[0]
+                        CURRENT_SHEET = "Main" if "Main" in EXCEL_SHEETS else EXCEL_SHEETS[0]
+                    if CURRENT_SHEET in wb.sheetnames:
+                        sheet = wb[CURRENT_SHEET]
+                        fmt, detected_h = detect_sheet_format(sheet, CURRENT_HEADER_ROW)
+                        if fmt == 'NEW_FORMAT' and CURRENT_HEADER_ROW == 1:
+                            CURRENT_HEADER_ROW = detected_h
+                wb.close()
             except Exception as e:
                 print(f"Error inspecting sheet names from {CURRENT_DB_PATH}: {e}")
 
@@ -261,22 +302,8 @@ def read_cell_text(sheet, row_idx, col_idx):
 
 
 def get_excel_row_record(sheet, row_idx, boxes_col_idx, photo_col_idx, report_col_idx, header_row_idx=1):
-    row = []
-    for c in range(1, 35):
-        val = sheet.cell(row=row_idx, column=c).value
-        if val is None:
-            row.append("")
-        elif isinstance(val, float) and val.is_integer():
-            row.append(str(int(val)))
-        else:
-            val_str = str(val)
-            if val_str.endswith(" 00:00:00"):
-                val_str = val_str[:-9]
-            row.append(val_str)
-            
-    if len(row) < 34:
-        row = row + [""] * (34 - len(row))
-        
+    fmt, effective_header_idx = detect_sheet_format(sheet, header_row_idx)
+
     no_of_boxes = ""
     if boxes_col_idx != -1 and boxes_col_idx <= sheet.max_column:
         val = sheet.cell(row=row_idx, column=boxes_col_idx).value
@@ -291,46 +318,127 @@ def get_excel_row_record(sheet, row_idx, boxes_col_idx, photo_col_idx, report_co
     if report_col_idx != -1 and report_col_idx <= sheet.max_column:
         val = sheet.cell(row=row_idx, column=report_col_idx).value
         report = str(val).strip() if val is not None else ""
-        
-    rec = {
-        'inbound_date': row[0].strip(),
-        'rms_po': row[1].strip(),
-        'part_received': row[2].strip(),
-        'vendor': row[3].strip(),
-        'promise_date': row[4].strip(),
-        'inbound_notes': row[5].strip(),
-        'vendor_contact': row[6].strip(),
-        'received_date': row[7].strip(),
-        'inbound_carrier': row[8].strip(),
-        'inbound_tracking': row[9].strip(),
-        'inbound_l': row[10].strip(),
-        'inbound_w': row[11].strip(),
-        'inbound_h': row[12].strip(),
-        'inbound_weight': row[13].strip(),
-        'inbound_charges': row[14].strip(),
-        'outbound_date': row[15].strip().replace(" 00:00:00", ""),
-        'customer': row[16].strip(),
-        'customer_po': row[17].strip(),
-        'rms_invoice': row[18].strip(),
-        'ship_to': row[19].strip(),
-        'line_num': row[20].strip(),
-        'hs_code': row[21].strip(),
-        'shipped_date': row[22].strip(),
-        'invoice_status': row[23].strip(),
-        'outbound_l': row[24].strip(),
-        'outbound_w': row[25].strip(),
-        'outbound_h': row[26].strip(),
-        'outbound_weight': row[27].strip(),
-        'outbound_carrier': row[28].strip(),
-        'outbound_tracking': row[29].strip(),
-        'crating_charges': row[30].strip(),
-        'shipping_charges': row[31].strip(),
-        'customer_contact': row[32].strip(),
-        'outbound_notes': row[33].strip(),
-        'no_of_boxes': no_of_boxes,
-        'photo': photo,
-        'report': report,
-    }
+
+    if fmt == 'NEW_FORMAT':
+        row = []
+        for c in range(1, 41):
+            val = sheet.cell(row=row_idx, column=c).value
+            if val is None:
+                row.append("")
+            elif isinstance(val, float) and val.is_integer():
+                row.append(str(int(val)))
+            else:
+                val_str = str(val)
+                if val_str.endswith(" 00:00:00"):
+                    val_str = val_str[:-9]
+                row.append(val_str)
+
+        if len(row) < 40:
+            row = row + [""] * (40 - len(row))
+
+        rec = {
+            'inbound_date': row[10].strip().replace(" 00:00:00", ""),
+            'rms_po': row[11].strip(),
+            'part_received': row[13].strip() or row[4].strip(),
+            'vendor': row[17].strip(),
+            'promise_date': row[18].strip().replace(" 00:00:00", ""),
+            'inbound_notes': row[19].strip(),
+            'vendor_contact': row[20].strip(),
+            'received_date': row[21].strip().replace(" 00:00:00", ""),
+            'inbound_carrier': row[22].strip(),
+            'inbound_tracking': row[23].strip(),
+            'inbound_l': row[24].strip(),
+            'inbound_w': row[25].strip(),
+            'inbound_h': row[26].strip(),
+            'inbound_weight': row[27].strip(),
+            'inbound_charges': "",
+            'outbound_date': row[0].strip().replace(" 00:00:00", ""),
+            'customer': row[1].strip(),
+            'customer_po': row[2].strip(),
+            'rms_invoice': "",
+            'ship_to': row[6].strip(),
+            'line_num': row[3].strip() or row[12].strip(),
+            'hs_code': row[8].strip(),
+            'shipped_date': row[37].strip().replace(" 00:00:00", ""),
+            'invoice_status': row[39].strip(),
+            'outbound_l': row[29].strip(),
+            'outbound_w': row[30].strip(),
+            'outbound_h': row[31].strip(),
+            'outbound_weight': row[32].strip(),
+            'outbound_carrier': row[33].strip(),
+            'outbound_tracking': row[34].strip(),
+            'crating_charges': row[38].strip(),
+            'shipping_charges': "",
+            'customer_contact': row[7].strip() or row[35].strip(),
+            'outbound_notes': row[36].strip(),
+            'customer_description': row[4].strip(),
+            'customer_qty': row[5].strip(),
+            'customer_promise_date': row[9].strip().replace(" 00:00:00", ""),
+            'rms_line_num': row[12].strip(),
+            'rms_qty': row[14].strip(),
+            'part_no': row[15].strip(),
+            'manufacturer': row[16].strip(),
+            'receiving_notes': row[28].strip(),
+            'no_of_boxes': no_of_boxes,
+            'photo': photo,
+            'report': report,
+        }
+    else:
+        row = []
+        for c in range(1, 35):
+            val = sheet.cell(row=row_idx, column=c).value
+            if val is None:
+                row.append("")
+            elif isinstance(val, float) and val.is_integer():
+                row.append(str(int(val)))
+            else:
+                val_str = str(val)
+                if val_str.endswith(" 00:00:00"):
+                    val_str = val_str[:-9]
+                row.append(val_str)
+                
+        if len(row) < 34:
+            row = row + [""] * (34 - len(row))
+
+        rec = {
+            'inbound_date': row[0].strip(),
+            'rms_po': row[1].strip(),
+            'part_received': row[2].strip(),
+            'vendor': row[3].strip(),
+            'promise_date': row[4].strip(),
+            'inbound_notes': row[5].strip(),
+            'vendor_contact': row[6].strip(),
+            'received_date': row[7].strip(),
+            'inbound_carrier': row[8].strip(),
+            'inbound_tracking': row[9].strip(),
+            'inbound_l': row[10].strip(),
+            'inbound_w': row[11].strip(),
+            'inbound_h': row[12].strip(),
+            'inbound_weight': row[13].strip(),
+            'inbound_charges': row[14].strip(),
+            'outbound_date': row[15].strip().replace(" 00:00:00", ""),
+            'customer': row[16].strip(),
+            'customer_po': row[17].strip(),
+            'rms_invoice': row[18].strip(),
+            'ship_to': row[19].strip(),
+            'line_num': row[20].strip(),
+            'hs_code': row[21].strip(),
+            'shipped_date': row[22].strip(),
+            'invoice_status': row[23].strip(),
+            'outbound_l': row[24].strip(),
+            'outbound_w': row[25].strip(),
+            'outbound_h': row[26].strip(),
+            'outbound_weight': row[27].strip(),
+            'outbound_carrier': row[28].strip(),
+            'outbound_tracking': row[29].strip(),
+            'crating_charges': row[30].strip(),
+            'shipping_charges': row[31].strip(),
+            'customer_contact': row[32].strip(),
+            'outbound_notes': row[33].strip(),
+            'no_of_boxes': no_of_boxes,
+            'photo': photo,
+            'report': report,
+        }
 
     # Payment / invoice columns are part of the record hash, so they must be
     # read here too or the hash will never match the one handed to the client.
@@ -341,7 +449,7 @@ def get_excel_row_record(sheet, row_idx, boxes_col_idx, photo_col_idx, report_co
         ('payment_mode', ("payment mode", "payment_mode", "pay mode")),
         ('vendor_po', ("vendor p.o", "vendor po", "vendor_po")),
     ):
-        col = find_header_col(sheet, header_row_idx, needles)
+        col = find_header_col(sheet, effective_header_idx, needles)
         rec[key] = read_cell_text(sheet, row_idx, col) if col != -1 else ""
 
     return rec
@@ -350,7 +458,8 @@ def get_excel_row_record(sheet, row_idx, boxes_col_idx, photo_col_idx, report_co
 def parse_excel_database(file_path, sheet_name=None, header_row=1):
     """
     Parses the warehouse tracking Excel sheet.
-    Maps columns by absolute index to match the CSV format.
+    Detects sheet format (new format with section headers or legacy 34-column layout)
+    and maps columns accordingly.
     """
     records = []
     if not os.path.exists(file_path):
@@ -365,10 +474,10 @@ def parse_excel_database(file_path, sheet_name=None, header_row=1):
         else:
             sheet = wb[sheet_name]
             
-        row_iterator = sheet.iter_rows(values_only=True)
+        fmt, effective_header = detect_sheet_format(sheet, header_row)
         
-        # Ensure header_row is within valid bounds
-        h_idx = max(1, int(header_row))
+        row_iterator = sheet.iter_rows(values_only=True)
+        h_idx = effective_header
         
         headers = None
         for _ in range(h_idx):
@@ -424,59 +533,122 @@ def parse_excel_database(file_path, sheet_name=None, header_row=1):
             if any("cancelled" in cell.lower() for cell in row):
                 continue
                 
-            max_len = max(34, boxes_idx + 1, photo_idx + 1, report_idx + 1, captures_idx + 1, receiving_docs_idx + 1, inv_date_idx + 1, inv_num_idx + 1, pay_type_idx + 1, pay_ref_idx + 1, pay_date_idx + 1, pay_mode_idx + 1, vendor_po_idx + 1)
+            min_len = 40 if fmt == 'NEW_FORMAT' else 34
+            max_len = max(min_len, boxes_idx + 1, photo_idx + 1, report_idx + 1, captures_idx + 1, receiving_docs_idx + 1, inv_date_idx + 1, inv_num_idx + 1, pay_type_idx + 1, pay_ref_idx + 1, pay_date_idx + 1, pay_mode_idx + 1, vendor_po_idx + 1)
             if len(row) < max_len:
                 row = row + [""] * (max_len - len(row))
                 
-            record = {
-                'row_id': idx + h_idx + 1, # Line number in sheet (1-indexed, starts at header_row + 1)
-                'inbound_date': row[0].strip(),
-                'rms_po': row[1].strip(),
-                'part_received': row[2].strip(),
-                'vendor': row[3].strip(),
-                'promise_date': row[4].strip(),
-                'inbound_notes': row[5].strip(),
-                'vendor_contact': row[6].strip(),
-                'received_date': row[7].strip(),
-                'inbound_carrier': row[8].strip(),
-                'inbound_tracking': row[9].strip(),
-                'inbound_l': row[10].strip(),
-                'inbound_w': row[11].strip(),
-                'inbound_h': row[12].strip(),
-                'inbound_weight': row[13].strip(),
-                'inbound_charges': row[14].strip(),
-                'outbound_date': row[15].strip().replace(" 00:00:00", ""),
-                'customer': row[16].strip(),
-                'customer_po': row[17].strip(),
-                'rms_invoice': row[18].strip(),
-                'ship_to': row[19].strip(),
-                'line_num': row[20].strip(),
-                'hs_code': row[21].strip(),
-                'shipped_date': row[22].strip(),
-                'invoice_status': row[23].strip(),
-                'outbound_l': row[24].strip(),
-                'outbound_w': row[25].strip(),
-                'outbound_h': row[26].strip(),
-                'outbound_weight': row[27].strip(),
-                'outbound_carrier': row[28].strip(),
-                'outbound_tracking': row[29].strip(),
-                'crating_charges': row[30].strip(),
-                'shipping_charges': row[31].strip(),
-                'customer_contact': row[32].strip(),
-                'outbound_notes': row[33].strip(),
-                'no_of_boxes': row[boxes_idx].strip() if boxes_idx != -1 else "",
-                'photo': row[photo_idx].strip() if photo_idx != -1 else "",
-                'report': row[report_idx].strip() if report_idx != -1 else "",
-                'captures': parse_captures(row[captures_idx]) if captures_idx != -1 else [],
-                'receiving_documents': parse_captures(row[receiving_docs_idx]) if receiving_docs_idx != -1 else [],
-                'invoice_date': row[inv_date_idx].strip() if inv_date_idx != -1 and len(row) > inv_date_idx else "",
-                'invoice_number': row[inv_num_idx].strip() if inv_num_idx != -1 and len(row) > inv_num_idx else row[18].strip(),
-                'payment_type': row[pay_type_idx].strip() if pay_type_idx != -1 and len(row) > pay_type_idx else "",
-                'payment_reference': row[pay_ref_idx].strip() if pay_ref_idx != -1 and len(row) > pay_ref_idx else "",
-                'payment_date': row[pay_date_idx].strip() if pay_date_idx != -1 and len(row) > pay_date_idx else "",
-                'payment_mode': row[pay_mode_idx].strip() if pay_mode_idx != -1 and len(row) > pay_mode_idx else "",
-                'vendor_po': row[vendor_po_idx].strip() if vendor_po_idx != -1 and len(row) > vendor_po_idx else "",
-            }
+            if fmt == 'NEW_FORMAT':
+                record = {
+                    'row_id': idx + h_idx + 1, # Line number in sheet (1-indexed, starts at header_row + 1)
+                    'inbound_date': row[10].strip().replace(" 00:00:00", ""),
+                    'rms_po': row[11].strip(),
+                    'part_received': row[13].strip() or row[4].strip(),
+                    'vendor': row[17].strip(),
+                    'promise_date': row[18].strip().replace(" 00:00:00", ""),
+                    'inbound_notes': row[19].strip(),
+                    'vendor_contact': row[20].strip(),
+                    'received_date': row[21].strip().replace(" 00:00:00", ""),
+                    'inbound_carrier': row[22].strip(),
+                    'inbound_tracking': row[23].strip(),
+                    'inbound_l': row[24].strip(),
+                    'inbound_w': row[25].strip(),
+                    'inbound_h': row[26].strip(),
+                    'inbound_weight': row[27].strip(),
+                    'inbound_charges': "",
+                    'outbound_date': row[0].strip().replace(" 00:00:00", ""),
+                    'customer': row[1].strip(),
+                    'customer_po': row[2].strip(),
+                    'rms_invoice': "",
+                    'ship_to': row[6].strip(),
+                    'line_num': row[3].strip() or row[12].strip(),
+                    'hs_code': row[8].strip(),
+                    'shipped_date': row[37].strip().replace(" 00:00:00", ""),
+                    'invoice_status': row[39].strip(),
+                    'outbound_l': row[29].strip(),
+                    'outbound_w': row[30].strip(),
+                    'outbound_h': row[31].strip(),
+                    'outbound_weight': row[32].strip(),
+                    'outbound_carrier': row[33].strip(),
+                    'outbound_tracking': row[34].strip(),
+                    'crating_charges': row[38].strip(),
+                    'shipping_charges': "",
+                    'customer_contact': row[7].strip() or row[35].strip(),
+                    'outbound_notes': row[36].strip(),
+                    # Additional fields present in new format
+                    'customer_description': row[4].strip(),
+                    'customer_qty': row[5].strip(),
+                    'customer_promise_date': row[9].strip().replace(" 00:00:00", ""),
+                    'rms_line_num': row[12].strip(),
+                    'rms_qty': row[14].strip(),
+                    'part_no': row[15].strip(),
+                    'manufacturer': row[16].strip(),
+                    'receiving_notes': row[28].strip(),
+                    # Dynamic columns
+                    'no_of_boxes': row[boxes_idx].strip() if boxes_idx != -1 else "",
+                    'photo': row[photo_idx].strip() if photo_idx != -1 else "",
+                    'report': row[report_idx].strip() if report_idx != -1 else "",
+                    'captures': parse_captures(row[captures_idx]) if captures_idx != -1 else [],
+                    'receiving_documents': parse_captures(row[receiving_docs_idx]) if receiving_docs_idx != -1 else [],
+                    'invoice_date': row[inv_date_idx].strip() if inv_date_idx != -1 and len(row) > inv_date_idx else "",
+                    'invoice_number': row[inv_num_idx].strip() if inv_num_idx != -1 and len(row) > inv_num_idx else "",
+                    'payment_type': row[pay_type_idx].strip() if pay_type_idx != -1 and len(row) > pay_type_idx else "",
+                    'payment_reference': row[pay_ref_idx].strip() if pay_ref_idx != -1 and len(row) > pay_ref_idx else "",
+                    'payment_date': row[pay_date_idx].strip() if pay_date_idx != -1 and len(row) > pay_date_idx else "",
+                    'payment_mode': row[pay_mode_idx].strip() if pay_mode_idx != -1 and len(row) > pay_mode_idx else "",
+                    'vendor_po': row[vendor_po_idx].strip() if vendor_po_idx != -1 and len(row) > vendor_po_idx else "",
+                }
+            else:
+                record = {
+                    'row_id': idx + h_idx + 1, # Line number in sheet (1-indexed, starts at header_row + 1)
+                    'inbound_date': row[0].strip(),
+                    'rms_po': row[1].strip(),
+                    'part_received': row[2].strip(),
+                    'vendor': row[3].strip(),
+                    'promise_date': row[4].strip(),
+                    'inbound_notes': row[5].strip(),
+                    'vendor_contact': row[6].strip(),
+                    'received_date': row[7].strip(),
+                    'inbound_carrier': row[8].strip(),
+                    'inbound_tracking': row[9].strip(),
+                    'inbound_l': row[10].strip(),
+                    'inbound_w': row[11].strip(),
+                    'inbound_h': row[12].strip(),
+                    'inbound_weight': row[13].strip(),
+                    'inbound_charges': row[14].strip(),
+                    'outbound_date': row[15].strip().replace(" 00:00:00", ""),
+                    'customer': row[16].strip(),
+                    'customer_po': row[17].strip(),
+                    'rms_invoice': row[18].strip(),
+                    'ship_to': row[19].strip(),
+                    'line_num': row[20].strip(),
+                    'hs_code': row[21].strip(),
+                    'shipped_date': row[22].strip(),
+                    'invoice_status': row[23].strip(),
+                    'outbound_l': row[24].strip(),
+                    'outbound_w': row[25].strip(),
+                    'outbound_h': row[26].strip(),
+                    'outbound_weight': row[27].strip(),
+                    'outbound_carrier': row[28].strip(),
+                    'outbound_tracking': row[29].strip(),
+                    'crating_charges': row[30].strip(),
+                    'shipping_charges': row[31].strip(),
+                    'customer_contact': row[32].strip(),
+                    'outbound_notes': row[33].strip(),
+                    'no_of_boxes': row[boxes_idx].strip() if boxes_idx != -1 else "",
+                    'photo': row[photo_idx].strip() if photo_idx != -1 else "",
+                    'report': row[report_idx].strip() if report_idx != -1 else "",
+                    'captures': parse_captures(row[captures_idx]) if captures_idx != -1 else [],
+                    'receiving_documents': parse_captures(row[receiving_docs_idx]) if receiving_docs_idx != -1 else [],
+                    'invoice_date': row[inv_date_idx].strip() if inv_date_idx != -1 and len(row) > inv_date_idx else "",
+                    'invoice_number': row[inv_num_idx].strip() if inv_num_idx != -1 and len(row) > inv_num_idx else row[18].strip(),
+                    'payment_type': row[pay_type_idx].strip() if pay_type_idx != -1 and len(row) > pay_type_idx else "",
+                    'payment_reference': row[pay_ref_idx].strip() if pay_ref_idx != -1 and len(row) > pay_ref_idx else "",
+                    'payment_date': row[pay_date_idx].strip() if pay_date_idx != -1 and len(row) > pay_date_idx else "",
+                    'payment_mode': row[pay_mode_idx].strip() if pay_mode_idx != -1 and len(row) > pay_mode_idx else "",
+                    'vendor_po': row[vendor_po_idx].strip() if vendor_po_idx != -1 and len(row) > vendor_po_idx else "",
+                }
+
             record['row_hash'] = calculate_record_hash(record)
             
             if record['rms_po'] or record['customer_po'] or record['part_received']:
@@ -681,7 +853,7 @@ def check_auth():
         # Role-based restriction:
         # "admin: raj and sales, can access everything or all three section i.e. Shipping, Receiving and Order Entry"
         # "employee: accounting and warehousing, can only access Shipping and Receiving section"
-        if request.path == '/api/save-order':
+        if request.path in ['/api/save-order', '/api/extract-po-pdf']:
             role = session.get('role')
             if role != 'admin':
                 return jsonify({'error': 'Forbidden. Only administrators can access this section.'}), 403
@@ -877,7 +1049,12 @@ def pick_file():
         
         EXCEL_SHEETS = sheets
         if len(sheets) > 0:
-            CURRENT_SHEET = sheets[0]
+            CURRENT_SHEET = "Main" if "Main" in sheets else sheets[0]
+            wb_check = openpyxl.load_workbook(file_path, read_only=True)
+            if CURRENT_SHEET in wb_check.sheetnames:
+                _, detected_h = detect_sheet_format(wb_check[CURRENT_SHEET], 1)
+                CURRENT_HEADER_ROW = detected_h
+            wb_check.close()
             
         save_db_config()
         return jsonify({
@@ -919,13 +1096,17 @@ def upload_database():
             try:
                 wb = openpyxl.load_workbook(file_path, read_only=True)
                 sheets = wb.sheetnames
-                wb.close()
                 
                 EXCEL_SHEETS = sheets
                 if len(sheets) > 0:
-                    CURRENT_SHEET = sheets[0]
+                    CURRENT_SHEET = "Main" if "Main" in sheets else sheets[0]
+                    if CURRENT_SHEET in wb.sheetnames:
+                        _, detected_h = detect_sheet_format(wb[CURRENT_SHEET], 1)
+                        CURRENT_HEADER_ROW = detected_h
+                    wb.close()
                     records = parse_excel_database(file_path, CURRENT_SHEET, CURRENT_HEADER_ROW)
                 else:
+                    wb.close()
                     records = []
                     
                 save_db_config()
@@ -956,14 +1137,36 @@ def load_sheet():
     if sheet_name not in EXCEL_SHEETS:
         return jsonify({'error': f"Sheet '{sheet_name}' not found in workbook."}), 400
         
-    # Read header row if provided
-    header_row_val = data.get('header_row', CURRENT_HEADER_ROW)
-    try:
-        CURRENT_HEADER_ROW = max(1, int(header_row_val))
-    except (ValueError, TypeError):
-        pass
-        
     CURRENT_SHEET = sheet_name
+
+    # Read header row if provided, or detect appropriate header row
+    header_row_val = data.get('header_row')
+    if header_row_val is not None:
+        try:
+            CURRENT_HEADER_ROW = max(1, int(header_row_val))
+        except (ValueError, TypeError):
+            pass
+    else:
+        try:
+            wb = openpyxl.load_workbook(CURRENT_DB_PATH, read_only=True)
+            if CURRENT_SHEET in wb.sheetnames:
+                _, detected_h = detect_sheet_format(wb[CURRENT_SHEET], CURRENT_HEADER_ROW)
+                CURRENT_HEADER_ROW = detected_h
+            wb.close()
+        except Exception:
+            pass
+
+    # If CURRENT_HEADER_ROW is 1 but format is NEW_FORMAT, promote to detected header
+    try:
+        wb = openpyxl.load_workbook(CURRENT_DB_PATH, read_only=True)
+        if CURRENT_SHEET in wb.sheetnames:
+            fmt, detected_h = detect_sheet_format(wb[CURRENT_SHEET], CURRENT_HEADER_ROW)
+            if fmt == 'NEW_FORMAT' and CURRENT_HEADER_ROW == 1:
+                CURRENT_HEADER_ROW = detected_h
+        wb.close()
+    except Exception:
+        pass
+
     records = parse_excel_database(CURRENT_DB_PATH, CURRENT_SHEET, CURRENT_HEADER_ROW)
     save_db_config()
     return jsonify({
@@ -1034,6 +1237,48 @@ def add_customer_data():
     })
 
 
+@app.route('/api/extract-po-pdf', methods=['POST'])
+def extract_po_pdf():
+    if not app.testing and session.get('role') != 'admin':
+        return jsonify({'error': 'Forbidden. Only administrators can access this section.'}), 403
+
+    pdf_file = request.files.get('file') or request.files.get('pdf')
+    file_path = None
+    if not pdf_file and request.is_json:
+        file_path = (request.json or {}).get('file_path')
+
+    if not pdf_file and not file_path:
+        return jsonify({'error': 'No PDF file provided'}), 400
+
+    try:
+        cust_map = init_or_load_customers_data()
+        input_target = pdf_file if pdf_file else file_path
+        db = get_mongo_db()
+        result = extract_and_sync_po(
+            input_target,
+            customers_data=cust_map,
+            customers_data_file=CUSTOMERS_DATA_FILE,
+            mongo_db=db
+        )
+        return jsonify({
+            'success': True,
+            'customer': result.get('customer', ''),
+            'customer_po': result.get('customer_po', ''),
+            'received_date': result.get('received_date', ''),
+            'need_by_date': result.get('need_by_date', ''),
+            'customer_contact': result.get('customer_contact', ''),
+            'ship_to': result.get('ship_to', ''),
+            'notes': result.get('notes', ''),
+            'items': result.get('items', []),
+            'customers': cust_map,
+            'contact_added': result.get('contact_added', False),
+            'address_added': result.get('address_added', False)
+        })
+    except Exception as e:
+        print(f"Error extracting PO PDF: {e}")
+        return jsonify({'error': f"Failed to extract PO details: {str(e)}"}), 500
+
+
 @app.route('/api/save-order', methods=['POST'])
 def save_order():
     global CURRENT_DB_PATH, CURRENT_SHEET, CURRENT_HEADER_ROW
@@ -1063,6 +1308,8 @@ def save_order():
             else:
                 sheet = wb[CURRENT_SHEET]
                 
+            fmt, effective_header_idx = detect_sheet_format(sheet, CURRENT_HEADER_ROW)
+
             # Helper to clean/cast values for Excel while preserving exact strings for identifiers and dates
             def cast_val(val, is_numeric=False):
                 if val is None:
@@ -1084,11 +1331,12 @@ def save_order():
                     
             # Find the actual last content row
             max_r = sheet.max_row
-            last_content_row = 1
+            last_content_row = effective_header_idx
             consecutive_empty = 0
-            for r in range(1, max_r + 1):
+            max_scan_col = 41 if fmt == 'NEW_FORMAT' else 35
+            for r in range(effective_header_idx + 1, max_r + 1):
                 has_content = False
-                for c in range(1, 35):
+                for c in range(1, max_scan_col):
                     val = sheet.cell(row=r, column=c).value
                     if val is not None and str(val).strip() != "":
                         has_content = True
@@ -1103,18 +1351,20 @@ def save_order():
                         
             next_row = last_content_row + 1
             
-            # Numeric column 1-based indices: L, W, H, Weight, Charges
-            numeric_cols = {11, 12, 13, 14, 15, 25, 26, 27, 28, 31, 32}
+            if fmt == 'NEW_FORMAT':
+                numeric_cols = {6, 15, 25, 26, 27, 28, 30, 31, 32, 33, 39}
+            else:
+                numeric_cols = {11, 12, 13, 14, 15, 25, 26, 27, 28, 31, 32}
 
-            # Vendor P.O. is not one of the 34 fixed columns, so locate (or add)
-            # it once before the loop.
+            # Vendor P.O. header
             vendor_po_col = None
             if any(str(it.get('vendor_po') or '').strip() for it in items):
-                vendor_po_col = ensure_vendor_po_header_excel(sheet, CURRENT_HEADER_ROW)
+                vendor_po_col = ensure_vendor_po_header_excel(sheet, effective_header_idx)
 
             for item in items:
                 line_num = str(item.get('line_num', '')).strip()
-                part_received = str(item.get('part_received', '')).strip()
+                item_desc = str(item.get('desc') or item.get('rms_description') or item.get('part_received', '')).strip()
+                part_received_legacy = str(item.get('part_received') or item.get('desc', '')).strip()
 
                 def item_field(key, fallback_key=None):
                     """Per-item value, falling back to the order-level field."""
@@ -1128,45 +1378,129 @@ def save_order():
                     v = data.get(key)
                     return '' if v is None else str(v).strip()
 
-                row_data = [
-                    # Col A "Date"  -> the line's RMS Order Date
-                    item_field('rms_order_date', 'inbound_date'),
-                    # Col B "RMS P.O" -> the line's RMS P.O.
-                    item_field('rms_po', 'rms_po'),
-                    part_received,
-                    field('vendor'),
-                    # Col E "Promise date" -> the line's RMS Need by Date
-                    item_field('rms_need_by_date', 'promise_date'),
-                    field('inbound_notes'),
-                    field('vendor_contact'),
-                    field('received_date'),
-                    field('inbound_carrier'),
-                    field('inbound_tracking'),
-                    field('inbound_l'),
-                    field('inbound_w'),
-                    field('inbound_h'),
-                    field('inbound_weight'),
-                    field('inbound_charges'),
-                    field('outbound_date'),
-                    field('customer'),
-                    field('customer_po'),
-                    field('rms_invoice'),
-                    field('ship_to'),
-                    line_num,
-                    str(item.get('hs_code') or data.get('hs_code') or '').strip(),
-                    field('shipped_date'),
-                    field('invoice_status'),
-                    field('outbound_l'),
-                    field('outbound_w'),
-                    field('outbound_h'),
-                    field('outbound_weight'),
-                    field('outbound_carrier'),
-                    field('outbound_tracking'),
-                    field('crating_charges'),
-                    field('shipping_charges'),
-                    field('customer_contact'),
-                    field('outbound_notes'),
-                ]
+                if fmt == 'NEW_FORMAT':
+                    row_data = [
+                        # Col 1: Customer PO Date (outbound_date)
+                        field('outbound_date') or field('date'),
+                        # Col 2: Customer
+                        field('customer'),
+                        # Col 3: Customer P.O
+                        field('customer_po'),
+                        # Col 4: Line #
+                        line_num,
+                        # Col 5: Description (Customer)
+                        str(item.get('customer_description') or item.get('desc') or '').strip(),
+                        # Col 6: QTY (Customer)
+                        str(item.get('customer_qty') or item.get('qty') or '').strip(),
+                        # Col 7: Ship To
+                        field('ship_to'),
+                        # Col 8: Customer contact
+                        field('customer_contact'),
+                        # Col 9: HS code
+                        str(item.get('hs_code') or data.get('hs_code') or '').strip(),
+                        # Col 10: Promise date (Customer)
+                        str(item.get('customer_promise_date') or '').strip(),
+                        # Col 11: RMS P.O Date (inbound_date)
+                        item_field('rms_order_date', 'inbound_date'),
+                        # Col 12: RMS P.O
+                        item_field('rms_po', 'rms_po'),
+                        # Col 13: Line No. (RMS)
+                        str(item.get('rms_line_num') or line_num or '').strip(),
+                        # Col 14: Description (RMS / part_received)
+                        item_desc,
+                        # Col 15: QTY (RMS)
+                        str(item.get('rms_qty') or item.get('qty') or '').strip(),
+                        # Col 16: Part No.
+                        str(item.get('part_no') or item.get('part_num') or '').strip(),
+                        # Col 17: Manufacturer
+                        str(item.get('manufacturer') or '').strip(),
+                        # Col 18: Vendor
+                        item_field('vendor', 'vendor'),
+                        # Col 19: Promise date (RMS)
+                        item_field('rms_need_by_date', 'promise_date'),
+                        # Col 20: Notes (RMS)
+                        item_field('notes', 'inbound_notes'),
+                        # Col 21: Vendor Contact
+                        field('vendor_contact'),
+                        # Col 22: Recieved Date
+                        field('received_date'),
+                        # Col 23: Carrier (Receiving)
+                        field('inbound_carrier'),
+                        # Col 24: Trackin/Pro# (Receiving)
+                        field('inbound_tracking'),
+                        # Col 25: L (Receiving)
+                        field('inbound_l'),
+                        # Col 26: W (Receiving)
+                        field('inbound_w'),
+                        # Col 27: H (Receiving)
+                        field('inbound_h'),
+                        # Col 28: Weight (Receiving)
+                        field('inbound_weight'),
+                        # Col 29: Notes (Receiving)
+                        field('receiving_notes'),
+                        # Col 30: L (Shipping)
+                        field('outbound_l'),
+                        # Col 31: W (Shipping)
+                        field('outbound_w'),
+                        # Col 32: H (Shipping)
+                        field('outbound_h'),
+                        # Col 33: Weight (Shipping)
+                        field('outbound_weight'),
+                        # Col 34: Carrier (Shipping)
+                        field('outbound_carrier'),
+                        # Col 35: Tracking/ Pro# (Shipping)
+                        field('outbound_tracking'),
+                        # Col 36: Customer contact (Shipping)
+                        field('customer_contact'),
+                        # Col 37: Notes (Shipping)
+                        field('outbound_notes'),
+                        # Col 38: Shipped
+                        field('shipped_date'),
+                        # Col 39: Packaginging/ Handling charges
+                        field('crating_charges'),
+                        # Col 40: Invoice Status
+                        field('invoice_status'),
+                    ]
+                else:
+                    row_data = [
+                        # Col A "Date"  -> the line's RMS Order Date
+                        item_field('rms_order_date', 'inbound_date'),
+                        # Col B "RMS P.O" -> the line's RMS P.O.
+                        item_field('rms_po', 'rms_po'),
+                        part_received_legacy,
+                        item_field('vendor', 'vendor'),
+                        # Col E "Promise date" -> the line's RMS Need by Date
+                        item_field('rms_need_by_date', 'promise_date'),
+                        item_field('notes', 'inbound_notes'),
+                        field('vendor_contact'),
+                        field('received_date'),
+                        field('inbound_carrier'),
+                        field('inbound_tracking'),
+                        field('inbound_l'),
+                        field('inbound_w'),
+                        field('inbound_h'),
+                        field('inbound_weight'),
+                        field('inbound_charges'),
+                        field('outbound_date'),
+                        field('customer'),
+                        field('customer_po'),
+                        field('rms_invoice'),
+                        field('ship_to'),
+                        line_num,
+                        str(item.get('hs_code') or data.get('hs_code') or '').strip(),
+                        field('shipped_date'),
+                        field('invoice_status'),
+                        field('outbound_l'),
+                        field('outbound_w'),
+                        field('outbound_h'),
+                        field('outbound_weight'),
+                        field('outbound_carrier'),
+                        field('outbound_tracking'),
+                        field('crating_charges'),
+                        field('shipping_charges'),
+                        field('customer_contact'),
+                        field('outbound_notes'),
+                    ]
                 
                 for col_idx, val in enumerate(row_data, 1):
                     is_num = col_idx in numeric_cols
@@ -1398,12 +1732,13 @@ def ensure_invoice_number_header_excel(sheet, header_row_idx):
     
     inv_num_idx = -1
     for i, h in enumerate(headers_clean):
-        if "invoice number" in h or "invoice_number" in h or "invoice #" in h or "inv #" in h:
+        if "invoice number" in h or "invoice_number" in h or h == "invoice #" or h == "inv #":
             inv_num_idx = i + 1
             break
             
     if inv_num_idx == -1:
-        if len(headers_clean) >= 19 and ("rms invoice" in headers_clean[18] or "invoice" in headers_clean[18]):
+        fmt, _ = detect_sheet_format(sheet, header_row_idx)
+        if fmt == 'OLD_FORMAT' and len(headers_clean) >= 19 and ("rms invoice" in headers_clean[18] or "invoice" in headers_clean[18]):
             inv_num_idx = 19
         else:
             new_col = len(headers) + 1
@@ -1514,12 +1849,13 @@ def update_excel_records(file_path, sheet_name, header_row_idx, updates):
     else:
         sheet = wb[sheet_name]
         
-    boxes_idx, photo_idx, report_idx = ensure_receiving_headers_excel(sheet, header_row_idx)
+    fmt, effective_header_idx = detect_sheet_format(sheet, header_row_idx)
+    boxes_idx, photo_idx, report_idx = ensure_receiving_headers_excel(sheet, effective_header_idx)
     
-    # Locate Customer Contact column dynamically or default to 33
-    contact_col = 33
+    # Locate Customer Contact column dynamically or default to 8 (NEW_FORMAT) or 33 (OLD_FORMAT)
+    contact_col = 8 if fmt == 'NEW_FORMAT' else 33
     for c in range(1, sheet.max_column + 1):
-        h = str(sheet.cell(row=header_row_idx, column=c).value or '').strip().lower()
+        h = str(sheet.cell(row=effective_header_idx, column=c).value or '').strip().lower()
         if h in ['customer contact', 'customer_contact', 'customer email', 'contact']:
             contact_col = c
             break
@@ -1549,38 +1885,11 @@ def update_excel_records(file_path, sheet_name, header_row_idx, updates):
         # Verify row_hash if provided
         row_hash = update.get('row_hash')
         if row_hash:
-            current_rec = get_excel_row_record(sheet, row_id, boxes_idx, photo_idx, report_idx, header_row_idx)
+            current_rec = get_excel_row_record(sheet, row_id, boxes_idx, photo_idx, report_idx, effective_header_idx)
             current_hash = calculate_record_hash(current_rec)
             if current_hash != row_hash:
                 raise Exception(f"Row {row_id} has been modified by another user. Please refresh page and re-apply changes.")
         
-        if 'received_date' in update:
-            sheet.cell(row=row_id, column=8, value=cast_val(update['received_date']))
-        if 'inbound_carrier' in update:
-            sheet.cell(row=row_id, column=9, value=cast_val(update['inbound_carrier']))
-        if 'inbound_tracking' in update:
-            sheet.cell(row=row_id, column=10, value=cast_val(update['inbound_tracking']))
-            
-        if 'inbound_l' in update:
-            sheet.cell(row=row_id, column=11, value=cast_val(update['inbound_l'], is_numeric=True))
-        if 'inbound_w' in update:
-            sheet.cell(row=row_id, column=12, value=cast_val(update['inbound_w'], is_numeric=True))
-        if 'inbound_h' in update:
-            sheet.cell(row=row_id, column=13, value=cast_val(update['inbound_h'], is_numeric=True))
-            
-        if 'inbound_weight' in update:
-            sheet.cell(row=row_id, column=14, value=cast_val(update['inbound_weight'], is_numeric=True))
-            
-        if 'inbound_notes' in update:
-            sheet.cell(row=row_id, column=6, value=cast_val(update['inbound_notes']))
-            
-        if boxes_idx != -1 and 'no_of_boxes' in update:
-            sheet.cell(row=row_id, column=boxes_idx, value=cast_val(update['no_of_boxes'], is_numeric=True))
-        if photo_idx != -1 and 'photo' in update:
-            sheet.cell(row=row_id, column=photo_idx, value=cast_val(update['photo']))
-        if report_idx != -1 and 'report' in update:
-            sheet.cell(row=row_id, column=report_idx, value=cast_val(update['report']))
-            
         # Accounting fields
         if 'invoice_date' in update or 'invoice_number' in update:
             inv_d_val = str(update.get('invoice_date', '')).strip()
@@ -1590,62 +1899,194 @@ def update_excel_records(file_path, sheet_name, header_row_idx, updates):
             elif 'invoice_status' not in update:
                 update['invoice_status'] = 'To Be Invoiced'
 
-        if 'invoice_status' in update:
-            sheet.cell(row=row_id, column=24, value=cast_val(update['invoice_status']))
         if 'invoice_date' in update:
-            inv_d_col = ensure_invoice_date_header_excel(sheet, header_row_idx)
+            inv_d_col = ensure_invoice_date_header_excel(sheet, effective_header_idx)
             sheet.cell(row=row_id, column=inv_d_col, value=cast_val(update['invoice_date']))
         if 'invoice_number' in update:
-            inv_n_col = ensure_invoice_number_header_excel(sheet, header_row_idx)
+            inv_n_col = ensure_invoice_number_header_excel(sheet, effective_header_idx)
             sheet.cell(row=row_id, column=inv_n_col, value=cast_val(update['invoice_number']))
         if 'payment_type' in update:
-            pt_col = ensure_payment_type_header_excel(sheet, header_row_idx)
+            pt_col = ensure_payment_type_header_excel(sheet, effective_header_idx)
             sheet.cell(row=row_id, column=pt_col, value=cast_val(update['payment_type']))
         if 'payment_reference' in update or 'payment_ref' in update:
             pref_val = update.get('payment_reference', update.get('payment_ref', ''))
-            pref_col = ensure_payment_reference_header_excel(sheet, header_row_idx)
+            pref_col = ensure_payment_reference_header_excel(sheet, effective_header_idx)
             sheet.cell(row=row_id, column=pref_col, value=cast_val(pref_val))
         if 'payment_date' in update:
-            pd_col = ensure_payment_date_header_excel(sheet, header_row_idx)
+            pd_col = ensure_payment_date_header_excel(sheet, effective_header_idx)
             sheet.cell(row=row_id, column=pd_col, value=cast_val(update['payment_date']))
         if 'payment_mode' in update:
-            pm_col = ensure_payment_mode_header_excel(sheet, header_row_idx)
+            pm_col = ensure_payment_mode_header_excel(sheet, effective_header_idx)
             sheet.cell(row=row_id, column=pm_col, value=cast_val(update['payment_mode']))
         if 'vendor_po' in update:
-            vpo_col = ensure_vendor_po_header_excel(sheet, header_row_idx)
+            vpo_col = ensure_vendor_po_header_excel(sheet, effective_header_idx)
             sheet.cell(row=row_id, column=vpo_col, value=cast_val(update['vendor_po']))
 
-        # Outbound / shipping / order entry fields
-        if 'part_received' in update:
-            sheet.cell(row=row_id, column=3, value=cast_val(update['part_received']))
-        if 'outbound_date' in update:
-            sheet.cell(row=row_id, column=16, value=cast_val(update['outbound_date']))
-        if 'customer_po' in update:
-            sheet.cell(row=row_id, column=18, value=cast_val(update['customer_po']))
-        if 'ship_to' in update:
-            sheet.cell(row=row_id, column=20, value=cast_val(update['ship_to']))
-        if 'line_num' in update:
-            sheet.cell(row=row_id, column=21, value=cast_val(update['line_num']))
-        if 'hs_code' in update:
-            sheet.cell(row=row_id, column=22, value=cast_val(update['hs_code']))
-        if 'outbound_l' in update:
-            sheet.cell(row=row_id, column=25, value=cast_val(update['outbound_l'], is_numeric=True))
-        if 'outbound_w' in update:
-            sheet.cell(row=row_id, column=26, value=cast_val(update['outbound_w'], is_numeric=True))
-        if 'outbound_h' in update:
-            sheet.cell(row=row_id, column=27, value=cast_val(update['outbound_h'], is_numeric=True))
-        if 'outbound_weight' in update:
-            sheet.cell(row=row_id, column=28, value=cast_val(update['outbound_weight'], is_numeric=True))
-        if 'shipped_date' in update:
-            sheet.cell(row=row_id, column=23, value=cast_val(update['shipped_date']))
-        if 'outbound_carrier' in update:
-            sheet.cell(row=row_id, column=29, value=cast_val(update['outbound_carrier']))
-        if 'outbound_tracking' in update:
-            sheet.cell(row=row_id, column=30, value=cast_val(update['outbound_tracking']))
-        if 'customer_contact' in update:
-            sheet.cell(row=row_id, column=contact_col).value = cast_val(update['customer_contact'])
-        if 'outbound_notes' in update:
-            sheet.cell(row=row_id, column=34, value=cast_val(update['outbound_notes']))
+        # Dynamic receiving columns
+        if boxes_idx != -1 and 'no_of_boxes' in update:
+            sheet.cell(row=row_id, column=boxes_idx, value=cast_val(update['no_of_boxes'], is_numeric=True))
+        if photo_idx != -1 and 'photo' in update:
+            sheet.cell(row=row_id, column=photo_idx, value=cast_val(update['photo']))
+        if report_idx != -1 and 'report' in update:
+            sheet.cell(row=row_id, column=report_idx, value=cast_val(update['report']))
+
+        if fmt == 'NEW_FORMAT':
+            # Section: Customer P.O (Cols 1-10)
+            if 'outbound_date' in update:
+                sheet.cell(row=row_id, column=1, value=cast_val(update['outbound_date']))
+            if 'customer' in update:
+                sheet.cell(row=row_id, column=2, value=cast_val(update['customer']))
+            if 'customer_po' in update:
+                sheet.cell(row=row_id, column=3, value=cast_val(update['customer_po']))
+            if 'line_num' in update:
+                sheet.cell(row=row_id, column=4, value=cast_val(update['line_num']))
+                if 'rms_line_num' not in update:
+                    sheet.cell(row=row_id, column=13, value=cast_val(update['line_num']))
+            if 'customer_description' in update:
+                sheet.cell(row=row_id, column=5, value=cast_val(update['customer_description']))
+            if 'customer_qty' in update:
+                sheet.cell(row=row_id, column=6, value=cast_val(update['customer_qty'], is_numeric=True))
+            if 'ship_to' in update:
+                sheet.cell(row=row_id, column=7, value=cast_val(update['ship_to']))
+            if 'customer_contact' in update:
+                sheet.cell(row=row_id, column=8, value=cast_val(update['customer_contact']))
+                if sheet.max_column >= 36:
+                    sheet.cell(row=row_id, column=36, value=cast_val(update['customer_contact']))
+            if 'hs_code' in update:
+                sheet.cell(row=row_id, column=9, value=cast_val(update['hs_code']))
+            if 'customer_promise_date' in update:
+                sheet.cell(row=row_id, column=10, value=cast_val(update['customer_promise_date']))
+
+            # Section: RMS P.O (Cols 11-21)
+            if 'inbound_date' in update:
+                sheet.cell(row=row_id, column=11, value=cast_val(update['inbound_date']))
+            if 'rms_po' in update:
+                sheet.cell(row=row_id, column=12, value=cast_val(update['rms_po']))
+            if 'rms_line_num' in update:
+                sheet.cell(row=row_id, column=13, value=cast_val(update['rms_line_num']))
+            if 'part_received' in update:
+                sheet.cell(row=row_id, column=14, value=cast_val(update['part_received']))
+            if 'rms_qty' in update:
+                sheet.cell(row=row_id, column=15, value=cast_val(update['rms_qty'], is_numeric=True))
+            if 'part_no' in update:
+                sheet.cell(row=row_id, column=16, value=cast_val(update['part_no']))
+            if 'manufacturer' in update:
+                sheet.cell(row=row_id, column=17, value=cast_val(update['manufacturer']))
+            if 'vendor' in update:
+                sheet.cell(row=row_id, column=18, value=cast_val(update['vendor']))
+            if 'promise_date' in update:
+                sheet.cell(row=row_id, column=19, value=cast_val(update['promise_date']))
+            if 'inbound_notes' in update:
+                sheet.cell(row=row_id, column=20, value=cast_val(update['inbound_notes']))
+            if 'vendor_contact' in update:
+                sheet.cell(row=row_id, column=21, value=cast_val(update['vendor_contact']))
+
+            # Section: WAREHOUSE Receiving (Cols 22-29)
+            if 'received_date' in update:
+                sheet.cell(row=row_id, column=22, value=cast_val(update['received_date']))
+            if 'inbound_carrier' in update:
+                sheet.cell(row=row_id, column=23, value=cast_val(update['inbound_carrier']))
+            if 'inbound_tracking' in update:
+                sheet.cell(row=row_id, column=24, value=cast_val(update['inbound_tracking']))
+            if 'inbound_l' in update:
+                sheet.cell(row=row_id, column=25, value=cast_val(update['inbound_l'], is_numeric=True))
+            if 'inbound_w' in update:
+                sheet.cell(row=row_id, column=26, value=cast_val(update['inbound_w'], is_numeric=True))
+            if 'inbound_h' in update:
+                sheet.cell(row=row_id, column=27, value=cast_val(update['inbound_h'], is_numeric=True))
+            if 'inbound_weight' in update:
+                sheet.cell(row=row_id, column=28, value=cast_val(update['inbound_weight'], is_numeric=True))
+            if 'receiving_notes' in update:
+                sheet.cell(row=row_id, column=29, value=cast_val(update['receiving_notes']))
+
+            # Section: Warehouse shippimg (Cols 30-39)
+            if 'outbound_l' in update:
+                sheet.cell(row=row_id, column=30, value=cast_val(update['outbound_l'], is_numeric=True))
+            if 'outbound_w' in update:
+                sheet.cell(row=row_id, column=31, value=cast_val(update['outbound_w'], is_numeric=True))
+            if 'outbound_h' in update:
+                sheet.cell(row=row_id, column=32, value=cast_val(update['outbound_h'], is_numeric=True))
+            if 'outbound_weight' in update:
+                sheet.cell(row=row_id, column=33, value=cast_val(update['outbound_weight'], is_numeric=True))
+            if 'outbound_carrier' in update:
+                sheet.cell(row=row_id, column=34, value=cast_val(update['outbound_carrier']))
+            if 'outbound_tracking' in update:
+                sheet.cell(row=row_id, column=35, value=cast_val(update['outbound_tracking']))
+            if 'outbound_notes' in update:
+                sheet.cell(row=row_id, column=37, value=cast_val(update['outbound_notes']))
+            if 'shipped_date' in update:
+                sheet.cell(row=row_id, column=38, value=cast_val(update['shipped_date']))
+            if 'crating_charges' in update:
+                sheet.cell(row=row_id, column=39, value=cast_val(update['crating_charges'], is_numeric=True))
+
+            # Section: Accounting (Col 40)
+            if 'invoice_status' in update:
+                sheet.cell(row=row_id, column=40, value=cast_val(update['invoice_status']))
+
+        else:
+            # Legacy 34-column layout
+            if 'received_date' in update:
+                sheet.cell(row=row_id, column=8, value=cast_val(update['received_date']))
+            if 'inbound_carrier' in update:
+                sheet.cell(row=row_id, column=9, value=cast_val(update['inbound_carrier']))
+            if 'inbound_tracking' in update:
+                sheet.cell(row=row_id, column=10, value=cast_val(update['inbound_tracking']))
+            if 'inbound_l' in update:
+                sheet.cell(row=row_id, column=11, value=cast_val(update['inbound_l'], is_numeric=True))
+            if 'inbound_w' in update:
+                sheet.cell(row=row_id, column=12, value=cast_val(update['inbound_w'], is_numeric=True))
+            if 'inbound_h' in update:
+                sheet.cell(row=row_id, column=13, value=cast_val(update['inbound_h'], is_numeric=True))
+            if 'inbound_weight' in update:
+                sheet.cell(row=row_id, column=14, value=cast_val(update['inbound_weight'], is_numeric=True))
+            if 'inbound_notes' in update:
+                sheet.cell(row=row_id, column=6, value=cast_val(update['inbound_notes']))
+            if 'invoice_status' in update:
+                sheet.cell(row=row_id, column=24, value=cast_val(update['invoice_status']))
+            if 'part_received' in update:
+                sheet.cell(row=row_id, column=3, value=cast_val(update['part_received']))
+            if 'outbound_date' in update:
+                sheet.cell(row=row_id, column=16, value=cast_val(update['outbound_date']))
+            if 'customer_po' in update:
+                sheet.cell(row=row_id, column=18, value=cast_val(update['customer_po']))
+            if 'ship_to' in update:
+                sheet.cell(row=row_id, column=20, value=cast_val(update['ship_to']))
+            if 'line_num' in update:
+                sheet.cell(row=row_id, column=21, value=cast_val(update['line_num']))
+            if 'hs_code' in update:
+                sheet.cell(row=row_id, column=22, value=cast_val(update['hs_code']))
+            if 'outbound_l' in update:
+                sheet.cell(row=row_id, column=25, value=cast_val(update['outbound_l'], is_numeric=True))
+            if 'outbound_w' in update:
+                sheet.cell(row=row_id, column=26, value=cast_val(update['outbound_w'], is_numeric=True))
+            if 'outbound_h' in update:
+                sheet.cell(row=row_id, column=27, value=cast_val(update['outbound_h'], is_numeric=True))
+            if 'outbound_weight' in update:
+                sheet.cell(row=row_id, column=28, value=cast_val(update['outbound_weight'], is_numeric=True))
+            if 'shipped_date' in update:
+                sheet.cell(row=row_id, column=23, value=cast_val(update['shipped_date']))
+            if 'outbound_carrier' in update:
+                sheet.cell(row=row_id, column=29, value=cast_val(update['outbound_carrier']))
+            if 'outbound_tracking' in update:
+                sheet.cell(row=row_id, column=30, value=cast_val(update['outbound_tracking']))
+            if 'customer_contact' in update:
+                sheet.cell(row=row_id, column=contact_col).value = cast_val(update['customer_contact'])
+            if 'outbound_notes' in update:
+                sheet.cell(row=row_id, column=34, value=cast_val(update['outbound_notes']))
+            if 'customer' in update:
+                sheet.cell(row=row_id, column=17, value=cast_val(update['customer']))
+            if 'inbound_date' in update:
+                sheet.cell(row=row_id, column=1, value=cast_val(update['inbound_date']))
+            if 'rms_po' in update:
+                sheet.cell(row=row_id, column=2, value=cast_val(update['rms_po']))
+            if 'vendor' in update:
+                sheet.cell(row=row_id, column=4, value=cast_val(update['vendor']))
+            if 'promise_date' in update:
+                sheet.cell(row=row_id, column=5, value=cast_val(update['promise_date']))
+            if 'vendor_contact' in update:
+                sheet.cell(row=row_id, column=7, value=cast_val(update['vendor_contact']))
+            if 'crating_charges' in update:
+                sheet.cell(row=row_id, column=31, value=cast_val(update['crating_charges'], is_numeric=True))
             
     try:
         wb.save(file_path)
@@ -2358,7 +2799,8 @@ def link_shipping_images():
             wb = openpyxl.load_workbook(CURRENT_DB_PATH)
             sheet = wb[CURRENT_SHEET] if CURRENT_SHEET in wb.sheetnames else wb.active
             
-            captures_col = ensure_captures_header_excel(sheet, CURRENT_HEADER_ROW)
+            _, effective_header_idx = detect_sheet_format(sheet, CURRENT_HEADER_ROW)
+            captures_col = ensure_captures_header_excel(sheet, effective_header_idx)
             cell = sheet.cell(row=int(row_id), column=captures_col)
             existing_val = cell.value
             
@@ -2482,7 +2924,8 @@ def link_receiving_documents():
             wb = openpyxl.load_workbook(CURRENT_DB_PATH)
             sheet = wb[CURRENT_SHEET] if CURRENT_SHEET in wb.sheetnames else wb.active
             
-            docs_col = ensure_receiving_documents_header_excel(sheet, CURRENT_HEADER_ROW)
+            _, effective_header_idx = detect_sheet_format(sheet, CURRENT_HEADER_ROW)
+            docs_col = ensure_receiving_documents_header_excel(sheet, effective_header_idx)
             cell = sheet.cell(row=int(row_id), column=docs_col)
             existing_val = cell.value
             

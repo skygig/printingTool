@@ -6,7 +6,9 @@
             "Contact ECI",
             "GE Energy Parts, Inc. ENERGY SERVICES - ENERGY PARTS COE. FOR SHIPPING INSTRUCTIONS. FRANCE"
         ],
-        "contacts": []
+        "contacts": [
+            "arun.c@ge.com"
+        ]
     },
     "Jords": {
         "addresses": [
@@ -45,9 +47,12 @@
             "CONTACT AT LKUMARA@JORDENERGY.COM.AU",
             "CONTACT MAVVA@JORDENERGY.COM.AU",
             "ngbv",
-            "Contact ECI. YMD, China"
+            "Contact ECI. YMD, China",
+            "Shanghai Shuangyan Chemical Equipment Manufacturing LTD. CO.\n3111#, West Huancheng Road\nFengpu Industrial Park\nShanghai, China 201401\nAttn: Chenxia\nTel: +862133655080 (ext.208)"
         ],
-        "contacts": []
+        "contacts": [
+            "LKumara@jordenergy.com.au"
+        ]
     },
     "RMS": {
         "addresses": [
@@ -91,9 +96,12 @@
             "Contact ECI. Vietnam",
             "Contact ECI (VIETNAM)",
             "Shanghai",
-            "Contact ECI. Ship to SHANGHAI, CHINA"
+            "Contact ECI. Ship to SHANGHAI, CHINA",
+            "Shanghai Shuangyan Chemical Equipment Manufacturing LTD. CO.\n3111#, West Huancheng Road\nFengpu Industrial Park\nShanghai, China 201401\nAttn: Chenxia\nTel: +862133655080 (ext.208)"
         ],
-        "contacts": []
+        "contacts": [
+            "LKumara@jordenergy.com.au"
+        ]
     },
     "ATC Turbine": {
         "addresses": [
@@ -116,5 +124,13 @@
     "CUST_TEST": {
         "addresses": [],
         "contacts": []
+    },
+    "Siemens Energy": {
+        "addresses": [
+            "Berlin, Germany"
+        ],
+        "contacts": [
+            "procurement@siemens.com"
+        ]
     }
 }
