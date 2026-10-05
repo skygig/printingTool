@@ -6,22 +6,46 @@ echo "========================================="
 echo " RMS ODM (Operational Data Management)   "
 echo "========================================="
 echo ""
-echo "Activating virtual environment..."
-if [ ! -d "venv" ]; then
-    echo "Error: virtual environment (venv) not found!"
-    echo "Please make sure venv is initialized."
-    read -p "Press enter to exit..."
-    exit 1
+
+# Check if venv is missing or invalid (e.g. copied from Windows)
+if [ -d "venv" ] && [ ! -f "venv/bin/python3" ]; then
+    echo "Detected incompatible virtual environment (e.g. from Windows). Rebuilding..."
+    rm -rf venv
 fi
 
-# Check and auto-install database dependencies if missing
-./venv/bin/python3 -c "import pymongo" 2>/dev/null
+if [ ! -d "venv" ]; then
+    echo "Virtual environment (venv) not found. Initializing..."
+    python3 -m venv venv
+    if [ $? -ne 0 ]; then
+        echo "Error: Failed to create virtual environment."
+        read -p "Press Enter to exit..."
+        exit 1
+    fi
+    ./venv/bin/python3 -m pip install --upgrade pip
+fi
+
+# Check and auto-install missing dependencies
+./venv/bin/python3 -c "import flask, openpyxl, reportlab, docx, werkzeug, pymongo, dnspython, pypdf" 2>/dev/null
 if [ $? -ne 0 ]; then
-    echo "Database dependencies not found. Installing pymongo and dnspython..."
-    ./venv/bin/python3 -m pip install pymongo dnspython
+    echo "Missing dependencies detected. Installing required packages..."
+    if [ -f "requirements.txt" ]; then
+        ./venv/bin/python3 -m pip install -r requirements.txt
+    else
+        ./venv/bin/python3 -m pip install Flask openpyxl reportlab python-docx werkzeug pymongo dnspython pypdf
+    fi
+    if [ $? -ne 0 ]; then
+        echo "Error: Failed to install dependencies."
+        read -p "Press Enter to exit..."
+        exit 1
+    fi
 fi
 
 echo "Starting Flask web server on port 5001..."
 echo "This window will remain active. To stop the server, press Ctrl+C."
 echo ""
 ./venv/bin/python3 app.py
+if [ $? -ne 0 ]; then
+    echo ""
+    echo "Server process stopped with an error."
+    read -p "Press Enter to exit..."
+fi
