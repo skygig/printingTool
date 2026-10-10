@@ -815,6 +815,7 @@ window.addEventListener('DOMContentLoaded', () => {
         tabOrderEntry.addEventListener('click', () => {
             switchTab(tabOrderEntry, pageOrderEntry);
             prefillOrderEntryDefaults();
+            loadPendingOrders();
         });
 
         if (btnHelpNav) {
@@ -1074,6 +1075,8 @@ window.addEventListener('DOMContentLoaded', () => {
             });
         });
     }
+
+    initPendingOrdersModule();
 });
 
 function updateNavTabNames() {
@@ -1125,6 +1128,7 @@ function checkAuthStatus() {
                 if (tabOrderEntry) {
                     if (data.role === 'admin') {
                         tabOrderEntry.classList.remove('hidden');
+                        loadPendingOrders();
                     } else {
                         tabOrderEntry.classList.add('hidden');
                     }
@@ -5484,4 +5488,328 @@ function copyCredText(text, btn) {
         }, 1500);
     }
 }
+
+// ==========================================================================
+// Pending Orders Module (Admin Only)
+// ==========================================================================
+let currentPendingOrders = [];
+let activeViewingPendingOrder = null;
+
+function initPendingOrdersModule() {
+    const toggleBtn = document.getElementById('pending-orders-toggle');
+    const content = document.getElementById('pending-orders-content');
+    const arrow = document.getElementById('pending-accordion-arrow');
+    const btnRefresh = document.getElementById('btn-refresh-pending');
+
+    if (toggleBtn && content && arrow) {
+        toggleBtn.addEventListener('click', (e) => {
+            if (e.target.closest('#btn-refresh-pending')) return;
+            const isHidden = content.classList.contains('hidden');
+            if (isHidden) {
+                content.classList.remove('hidden');
+                arrow.classList.add('open');
+                loadPendingOrders();
+            } else {
+                content.classList.add('hidden');
+                arrow.classList.remove('open');
+            }
+        });
+    }
+
+    if (btnRefresh) {
+        btnRefresh.addEventListener('click', (e) => {
+            e.stopPropagation();
+            loadPendingOrders(true);
+        });
+    }
+
+    // Modal listeners
+    const modal = document.getElementById('pending-details-modal');
+    const btnCloseModal = document.getElementById('btn-close-pending-modal');
+    const btnModalLoad = document.getElementById('btn-modal-load-to-form');
+    const btnModalAccept = document.getElementById('btn-modal-accept');
+    const btnModalDelete = document.getElementById('btn-modal-delete');
+
+    if (btnCloseModal && modal) {
+        btnCloseModal.addEventListener('click', () => {
+            modal.classList.add('hidden');
+        });
+        modal.addEventListener('click', (e) => {
+            if (e.target === modal) modal.classList.add('hidden');
+        });
+    }
+
+    if (btnModalLoad) {
+        btnModalLoad.addEventListener('click', () => {
+            if (activeViewingPendingOrder) {
+                populateFormFromPendingOrder(activeViewingPendingOrder);
+                if (modal) modal.classList.add('hidden');
+                showToast("Order Loaded", `PO #${activeViewingPendingOrder.customer_po} loaded into order entry form.`, null, false);
+            }
+        });
+    }
+
+    if (btnModalAccept) {
+        btnModalAccept.addEventListener('click', () => {
+            if (activeViewingPendingOrder) {
+                handleAcceptPendingOrder(activeViewingPendingOrder.id || activeViewingPendingOrder._id || activeViewingPendingOrder.customer_po);
+            }
+        });
+    }
+
+    if (btnModalDelete) {
+        btnModalDelete.addEventListener('click', () => {
+            if (activeViewingPendingOrder) {
+                handleDeletePendingOrder(activeViewingPendingOrder.id || activeViewingPendingOrder._id || activeViewingPendingOrder.customer_po);
+            }
+        });
+    }
+}
+
+function loadPendingOrders(showFeedback = false) {
+    if (currentUserRole !== 'admin') return;
+
+    const badge = document.getElementById('pending-orders-badge');
+    const emptyState = document.getElementById('pending-orders-empty');
+    const tableContainer = document.getElementById('pending-orders-table-container');
+    const tbody = document.getElementById('pending-orders-tbody');
+
+    if (showFeedback) {
+        showToast("Pending Orders", "Refreshing pending orders...", null, false);
+    }
+
+    fetch('/api/pending-orders')
+        .then(res => {
+            if (!res.ok) {
+                if (res.status === 403) return { success: false, pending_orders: [] };
+                return res.json().then(e => { throw new Error(e.error || 'Failed to load pending orders'); });
+            }
+            return res.json();
+        })
+        .then(data => {
+            if (!data.success) return;
+            currentPendingOrders = data.pending_orders || [];
+
+            const count = currentPendingOrders.length;
+            if (badge) {
+                badge.textContent = `${count} Pending`;
+                badge.style.background = count > 0 ? '#fef3c7' : '#e0f2fe';
+                badge.style.color = count > 0 ? '#b45309' : '#0369a1';
+            }
+
+            if (!tbody) return;
+            tbody.innerHTML = '';
+
+            if (count === 0) {
+                if (emptyState) emptyState.classList.remove('hidden');
+                if (tableContainer) tableContainer.classList.add('hidden');
+                return;
+            }
+
+            if (emptyState) emptyState.classList.add('hidden');
+            if (tableContainer) tableContainer.classList.remove('hidden');
+
+            currentPendingOrders.forEach(order => {
+                const tr = document.createElement('tr');
+                const custName = (order.customer || '').toUpperCase();
+                const isGe = custName.includes('GE');
+                const custBadgeClass = isGe ? 'badge-customer-ge' : 'badge-customer-jord';
+
+                const isUpdated = order.is_updated === true;
+                const statusBadge = isUpdated
+                    ? `<span class="badge-status-updated">⚠️ Revision / Updated</span>`
+                    : `<span class="badge-status-new">New RFQ / PO</span>`;
+
+                const itemsCount = (order.items && Array.isArray(order.items)) ? order.items.length : 0;
+                const poId = order.id || order._id || order.customer_po;
+
+                tr.innerHTML = `
+                    <td><span class="${custBadgeClass}">${escapeHtml(order.customer || 'Unknown')}</span></td>
+                    <td style="font-weight: 700; color: #0f172a;">${escapeHtml(order.customer_po || '-')}</td>
+                    <td>${escapeHtml(order.received_date || order.outbound_date || '-')}</td>
+                    <td>${escapeHtml(order.need_by_date || '-')}</td>
+                    <td style="text-align: center;"><span style="font-weight: 600;">${itemsCount}</span> item${itemsCount === 1 ? '' : 's'}</td>
+                    <td>${statusBadge}</td>
+                    <td style="text-align: right; white-space: nowrap;">
+                        <button type="button" class="btn-action-view" data-po="${escapeHtml(poId)}">👁️ View Details</button>
+                        <button type="button" class="btn-action-accept" data-po="${escapeHtml(poId)}" style="margin-left: 6px;">✅ Accept</button>
+                        <button type="button" class="btn-action-delete" data-po="${escapeHtml(poId)}" style="margin-left: 6px;">🗑️ Delete</button>
+                    </td>
+                `;
+
+                // Row action buttons
+                const btnView = tr.querySelector('.btn-action-view');
+                const btnAccept = tr.querySelector('.btn-action-accept');
+                const btnDelete = tr.querySelector('.btn-action-delete');
+
+                if (btnView) {
+                    btnView.addEventListener('click', () => openPendingOrderDetailsModal(order));
+                }
+                if (btnAccept) {
+                    btnAccept.addEventListener('click', () => handleAcceptPendingOrder(poId));
+                }
+                if (btnDelete) {
+                    btnDelete.addEventListener('click', () => handleDeletePendingOrder(poId));
+                }
+
+                tbody.appendChild(tr);
+            });
+        })
+        .catch(err => {
+            console.error("Error loading pending orders:", err);
+        });
+}
+
+function openPendingOrderDetailsModal(order) {
+    activeViewingPendingOrder = order;
+    const modal = document.getElementById('pending-details-modal');
+    if (!modal) return;
+
+    const poId = order.id || order._id || order.customer_po;
+    document.getElementById('modal-po-title').textContent = `Purchase Order #${order.customer_po || ''}`;
+    document.getElementById('modal-po-subtitle').textContent = `Customer: ${order.customer || ''} • Status: ${order.is_updated ? 'Updated / Revision' : 'Pending Approval'}`;
+
+    document.getElementById('modal-customer').textContent = order.customer || '-';
+    document.getElementById('modal-customer-po').textContent = order.customer_po || '-';
+    document.getElementById('modal-received-date').textContent = order.received_date || order.outbound_date || '-';
+    document.getElementById('modal-need-by-date').textContent = order.need_by_date || '-';
+    document.getElementById('modal-contact').textContent = order.customer_contact || '-';
+    document.getElementById('modal-ship-to').textContent = order.ship_to || '-';
+    document.getElementById('modal-notes').textContent = order.notes || order.outbound_notes || '-';
+
+    const pdfLink = document.getElementById('modal-pdf-link');
+    const pdfFilename = document.getElementById('modal-pdf-filename');
+    if (pdfLink) {
+        pdfLink.href = `/api/pending-orders/${encodeURIComponent(poId)}/pdf`;
+        if (pdfFilename) pdfFilename.textContent = order.pdf_filename || 'View Attached PDF';
+    }
+
+    const items = order.items || [];
+    document.getElementById('modal-items-count').textContent = items.length;
+    const itemsTbody = document.getElementById('modal-items-tbody');
+    if (itemsTbody) {
+        itemsTbody.innerHTML = '';
+        if (items.length === 0) {
+            itemsTbody.innerHTML = `<tr><td colspan="6" style="text-align: center; color: #94a3b8; padding: 14px;">No line items extracted.</td></tr>`;
+        } else {
+            items.forEach((it, idx) => {
+                const tr = document.createElement('tr');
+                tr.innerHTML = `
+                    <td style="text-align: center; font-weight: 600;">${escapeHtml(it.line_num || idx + 1)}</td>
+                    <td style="font-weight: 600;">${escapeHtml(it.part_no || '-')}</td>
+                    <td>${escapeHtml(it.desc || it.customer_description || '-')}</td>
+                    <td style="text-align: center; font-weight: 700; color: #0284c7;">${escapeHtml(it.qty || '1')}</td>
+                    <td>${escapeHtml(it.rms_need_by_date || it.need_by_date || '-')}</td>
+                    <td style="color: #64748b;">${escapeHtml(it.notes || '-')}</td>
+                `;
+                itemsTbody.appendChild(tr);
+            });
+        }
+    }
+
+    modal.classList.remove('hidden');
+}
+
+function populateFormFromPendingOrder(order) {
+    if (!order) return;
+
+    let targetCust = order.customer || '';
+    const custNames = Object.keys(globalCustomersData || {});
+    if (targetCust && !custNames.includes(targetCust)) {
+        const matchedKey = custNames.find(c => c.toLowerCase() === targetCust.toLowerCase() || (targetCust.toLowerCase() === 'jord' && c.toLowerCase().startsWith('jord')));
+        if (matchedKey) targetCust = matchedKey;
+    }
+    populateCustomerDropdown(targetCust, order.ship_to, order.customer_contact);
+
+    const custPoInput = document.getElementById('oe-customer-po');
+    if (custPoInput && order.customer_po) custPoInput.value = order.customer_po;
+
+    const recDateInput = document.getElementById('oe-outbound-date');
+    if (recDateInput && (order.received_date || order.outbound_date)) {
+        recDateInput.value = order.received_date || order.outbound_date;
+    }
+
+    const needByInput = document.getElementById('oe-need-by-date');
+    if (needByInput && order.need_by_date) needByInput.value = order.need_by_date;
+
+    const notesInput = document.getElementById('oe-outbound-notes');
+    if (notesInput && (order.notes || order.outbound_notes)) {
+        notesInput.value = order.notes || order.outbound_notes;
+    }
+
+    const tbody = document.getElementById('oe-items-tbody');
+    if (tbody && Array.isArray(order.items) && order.items.length > 0) {
+        tbody.innerHTML = '';
+        order.items.forEach(item => {
+            addOeItemRow(item);
+        });
+    }
+
+    toggleOeHsCodeVisibility();
+
+    const formCard = document.querySelector('.order-entry-section');
+    if (formCard) formCard.scrollIntoView({ behavior: 'smooth' });
+}
+
+function handleAcceptPendingOrder(poId) {
+    if (!poId) return;
+
+    if (!confirm(`Are you sure you want to ACCEPT PO #${poId} and add it as a record in the Excel sheet?`)) {
+        return;
+    }
+
+    showToast("Processing Order", `Writing PO #${poId} to Excel sheet...`, null, false);
+
+    fetch(`/api/pending-orders/${encodeURIComponent(poId)}/accept`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' }
+    })
+    .then(res => {
+        if (!res.ok) {
+            return res.json().then(e => { throw new Error(e.error || 'Failed to accept order'); });
+        }
+        return res.json();
+    })
+    .then(data => {
+        showToast("Success", data.message || `PO #${poId} accepted and added to Excel!`, null, false);
+        const modal = document.getElementById('pending-details-modal');
+        if (modal) modal.classList.add('hidden');
+        loadDatabase();
+        loadPendingOrders();
+    })
+    .catch(err => {
+        console.error("Error accepting pending order:", err);
+        showToast("Accept Failed", err.message, null, true);
+    });
+}
+
+function handleDeletePendingOrder(poId) {
+    if (!poId) return;
+
+    if (!confirm(`Are you sure you want to DELETE / reject pending PO #${poId}? This cannot be undone.`)) {
+        return;
+    }
+
+    fetch(`/api/pending-orders/${encodeURIComponent(poId)}/delete`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' }
+    })
+    .then(res => {
+        if (!res.ok) {
+            return res.json().then(e => { throw new Error(e.error || 'Failed to delete order'); });
+        }
+        return res.json();
+    })
+    .then(data => {
+        showToast("Order Deleted", `Pending PO #${poId} has been removed.`, null, false);
+        const modal = document.getElementById('pending-details-modal');
+        if (modal) modal.classList.add('hidden');
+        loadPendingOrders();
+    })
+    .catch(err => {
+        console.error("Error deleting pending order:", err);
+        showToast("Delete Failed", err.message, null, true);
+    });
+}
+
 

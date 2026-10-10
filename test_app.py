@@ -1637,6 +1637,51 @@ class TestDocumentGeneratorApp(unittest.TestCase):
         self.assertTrue(res_jord['address_added'])
         print("  Contact and address auto-sync verified successfully!")
 
+    def test_pending_orders_api_and_role_permissions(self):
+        """Test admin-only protection and target storage directories for pending orders."""
+        print("Testing Pending Orders API authorization and folder logic...")
+        from app import get_target_storage_dir
+
+        # 1. Verify target directory mapping
+        ge_dir = get_target_storage_dir('GE', '42300302929')
+        self.assertTrue(ge_dir.endswith(os.path.join('GE', '42300302929', 'attachements')))
+
+        jord_dir = get_target_storage_dir('Jord', '116509')
+        self.assertTrue(jord_dir.endswith(os.path.join('Jord', '116509', 'pdfs')))
+
+        app.config['TESTING'] = False
+        app.testing = False
+        try:
+            # 2. Unauthenticated access -> 401
+            unauth_resp = self.app.get('/api/pending-orders')
+            self.assertEqual(unauth_resp.status_code, 401)
+
+            # 3. Employee (accounting) access -> Forbidden 403
+            login_resp = self.app.post('/api/login', json={'username': 'accounting', 'password': 'Acc12361$'})
+            self.assertEqual(login_resp.status_code, 200)
+
+            emp_get = self.app.get('/api/pending-orders')
+            self.assertEqual(emp_get.status_code, 403)
+
+            emp_accept = self.app.post('/api/pending-orders/test_po/accept')
+            self.assertEqual(emp_accept.status_code, 403)
+
+            emp_delete = self.app.post('/api/pending-orders/test_po/delete')
+            self.assertEqual(emp_delete.status_code, 403)
+
+            # 4. Admin (raj or sales) access -> 200
+            self.app.post('/api/logout')
+            admin_login = self.app.post('/api/login', json={'username': 'raj', 'password': 'Plainfield1$'})
+            self.assertEqual(admin_login.status_code, 200)
+
+            admin_get = self.app.get('/api/pending-orders')
+            self.assertEqual(admin_get.status_code, 200)
+            self.assertTrue(admin_get.get_json().get('success'))
+            print("  Pending Orders API authorization and folder paths verified successfully!")
+        finally:
+            app.config['TESTING'] = True
+            app.testing = True
+
 if __name__ == '__main__':
     unittest.main()
 

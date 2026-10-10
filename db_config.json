@@ -1,5 +1,5 @@
 {
-    "filename": "Warehouse_Tracking_sheet_1.xlsx",
+    "filename": "Formatted_Warehouse_Tracking_sheet_1.xlsx",
     "sheet_name": "Main",
     "sheets": [
         "423001155XX",
@@ -7,5 +7,5 @@
         "Sheet1",
         "Sheet2"
     ],
-    "header_row": 1
+    "header_row": 2
 }

@@ -6,3 +6,4 @@ werkzeug>=2.2.0
 pymongo>=4.0.0
 dnspython>=2.0.0
 pypdf>=3.0.0
+pywin32>=306; sys_platform == 'win32'

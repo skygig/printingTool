@@ -3070,3 +3070,148 @@ body.light-theme .btn-copy-cred:hover {
     transform: translateY(-1px);
     box-shadow: 0 4px 12px rgba(99, 102, 241, 0.15);
 }
+
+/* ==========================================================================
+   Pending Orders Accordion & Modal Styles
+   ========================================================================== */
+.pending-orders-section {
+    border-radius: 16px;
+    border: 1px solid var(--border-color, #e2e8f0);
+    background: #ffffff;
+    box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.05);
+    transition: all 0.25s ease;
+}
+
+.pending-header-card {
+    border-radius: 16px;
+    padding: 16px 22px;
+    transition: background 0.2s ease;
+}
+
+.pending-header-card:hover {
+    background: #f8fafc;
+}
+
+.accordion-icon {
+    display: inline-block;
+    transition: transform 0.25s cubic-bezier(0.4, 0, 0.2, 1);
+    color: #64748b;
+}
+
+.accordion-icon.open {
+    transform: rotate(90deg) !important;
+}
+
+.badge-customer-ge {
+    background: #eff6ff;
+    color: #1d4ed8;
+    border: 1px solid #bfdbfe;
+    font-weight: 700;
+    padding: 3px 8px;
+    border-radius: 6px;
+    font-size: 11.5px;
+    display: inline-block;
+}
+
+.badge-customer-jord {
+    background: #f0fdf4;
+    color: #15803d;
+    border: 1px solid #bbf7d0;
+    font-weight: 700;
+    padding: 3px 8px;
+    border-radius: 6px;
+    font-size: 11.5px;
+    display: inline-block;
+}
+
+.badge-status-new {
+    background: #e0f2fe;
+    color: #0369a1;
+    font-weight: 600;
+    padding: 3px 8px;
+    border-radius: 6px;
+    font-size: 11.5px;
+}
+
+.badge-status-updated {
+    background: #fef3c7;
+    color: #b45309;
+    border: 1px solid #fde68a;
+    font-weight: 700;
+    padding: 3px 8px;
+    border-radius: 6px;
+    font-size: 11.5px;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.pending-orders-table th {
+    font-weight: 650;
+    color: #475569;
+    text-transform: uppercase;
+    font-size: 11px;
+    letter-spacing: 0.05em;
+}
+
+.pending-orders-table td {
+    padding: 12px 14px;
+    border-bottom: 1px solid #f1f5f9;
+    vertical-align: middle;
+}
+
+.pending-orders-table tr:hover td {
+    background: #f8fafc;
+}
+
+.btn-action-view {
+    background: #f1f5f9;
+    color: #334155;
+    border: 1px solid #cbd5e1;
+    padding: 5px 10px;
+    border-radius: 6px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.15s ease;
+}
+
+.btn-action-view:hover {
+    background: #e2e8f0;
+    color: #0f172a;
+}
+
+.btn-action-accept {
+    background: #10b981;
+    color: #ffffff;
+    border: none;
+    padding: 5px 12px;
+    border-radius: 6px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.15s ease;
+}
+
+.btn-action-accept:hover {
+    background: #059669;
+}
+
+.btn-action-delete {
+    background: #fee2e2;
+    color: #dc2626;
+    border: 1px solid #fecaca;
+    padding: 5px 10px;
+    border-radius: 6px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.15s ease;
+}
+
+.btn-action-delete:hover {
+    background: #ef4444;
+    color: #ffffff;
+    border-color: #ef4444;
+}
+

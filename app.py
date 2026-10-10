@@ -853,7 +853,7 @@ def check_auth():
         # Role-based restriction:
         # "admin: raj and sales, can access everything or all three section i.e. Shipping, Receiving and Order Entry"
         # "employee: accounting and warehousing, can only access Shipping and Receiving section"
-        if request.path in ['/api/save-order', '/api/extract-po-pdf']:
+        if request.path in ['/api/save-order', '/api/extract-po-pdf'] or request.path.startswith('/api/pending-orders'):
             role = session.get('role')
             if role != 'admin':
                 return jsonify({'error': 'Forbidden. Only administrators can access this section.'}), 403
@@ -1279,19 +1279,16 @@ def extract_po_pdf():
         return jsonify({'error': f"Failed to extract PO details: {str(e)}"}), 500
 
 
-@app.route('/api/save-order', methods=['POST'])
-def save_order():
+def write_order_to_excel(data):
+    """
+    Writes order data and line items to the active Excel worksheet in CURRENT_DB_PATH,
+    preserving all column mappings, date formats, and syncing customer contacts/addresses.
+    Returns (True, success_message) or (False, error_message).
+    """
     global CURRENT_DB_PATH, CURRENT_SHEET, CURRENT_HEADER_ROW
-    if not app.testing and session.get('role') != 'admin':
-        return jsonify({'error': 'Forbidden. Only administrators can access this section.'}), 403
-
-    data = request.json
-    if not data:
-        return jsonify({'error': 'No data provided'}), 400
-        
     if not CURRENT_DB_PATH or not os.path.exists(CURRENT_DB_PATH):
-        return jsonify({'error': 'No active database file loaded.'}), 400
-        
+        return False, 'No active database file loaded.'
+
     items = data.get('items')
     if not items or not isinstance(items, list):
         items = [{
@@ -1300,229 +1297,227 @@ def save_order():
         }]
 
     ext = os.path.splitext(CURRENT_DB_PATH)[1].lower()
+    if ext not in ['.xlsx', '.xls']:
+        return False, 'Unsupported file format for saving.'
+
     try:
-        if ext in ['.xlsx', '.xls']:
-            wb = openpyxl.load_workbook(CURRENT_DB_PATH)
-            if not CURRENT_SHEET or CURRENT_SHEET not in wb.sheetnames:
-                sheet = wb.active
-            else:
-                sheet = wb[CURRENT_SHEET]
-                
-            fmt, effective_header_idx = detect_sheet_format(sheet, CURRENT_HEADER_ROW)
-
-            # Helper to clean/cast values for Excel while preserving exact strings for identifiers and dates
-            def cast_val(val, is_numeric=False):
-                if val is None:
-                    return None
-                val_str = str(val).strip()
-                if val_str == "":
-                    return None
-                if not is_numeric:
-                    return val_str
-                try:
-                    if val_str.isdigit():
-                        return int(val_str)
-                    float_val = float(val_str)
-                    if float_val.is_integer():
-                        return int(float_val)
-                    return float_val
-                except ValueError:
-                    return val_str
-                    
-            # Find the actual last content row
-            max_r = sheet.max_row
-            last_content_row = effective_header_idx
-            consecutive_empty = 0
-            max_scan_col = 41 if fmt == 'NEW_FORMAT' else 35
-            for r in range(effective_header_idx + 1, max_r + 1):
-                has_content = False
-                for c in range(1, max_scan_col):
-                    val = sheet.cell(row=r, column=c).value
-                    if val is not None and str(val).strip() != "":
-                        has_content = True
-                        break
-                if has_content:
-                    last_content_row = r
-                    consecutive_empty = 0
-                else:
-                    consecutive_empty += 1
-                    if consecutive_empty >= 100:
-                        break
-                        
-            next_row = last_content_row + 1
-            
-            if fmt == 'NEW_FORMAT':
-                numeric_cols = {6, 15, 25, 26, 27, 28, 30, 31, 32, 33, 39}
-            else:
-                numeric_cols = {11, 12, 13, 14, 15, 25, 26, 27, 28, 31, 32}
-
-            # Vendor P.O. header
-            vendor_po_col = None
-            if any(str(it.get('vendor_po') or '').strip() for it in items):
-                vendor_po_col = ensure_vendor_po_header_excel(sheet, effective_header_idx)
-
-            for item in items:
-                line_num = str(item.get('line_num', '')).strip()
-                item_desc = str(item.get('desc') or item.get('rms_description') or item.get('part_received', '')).strip()
-                part_received_legacy = str(item.get('part_received') or item.get('desc', '')).strip()
-
-                def item_field(key, fallback_key=None):
-                    """Per-item value, falling back to the order-level field."""
-                    v = item.get(key)
-                    if v is not None and str(v).strip() != '':
-                        return str(v).strip()
-                    return field(fallback_key) if fallback_key else ''
-                
-                def field(key):
-                    """Read a request field as a trimmed string, tolerating null/numbers."""
-                    v = data.get(key)
-                    return '' if v is None else str(v).strip()
-
-                if fmt == 'NEW_FORMAT':
-                    row_data = [
-                        # Col 1: Customer PO Date (outbound_date)
-                        field('outbound_date') or field('date'),
-                        # Col 2: Customer
-                        field('customer'),
-                        # Col 3: Customer P.O
-                        field('customer_po'),
-                        # Col 4: Line #
-                        line_num,
-                        # Col 5: Description (Customer)
-                        str(item.get('customer_description') or item.get('desc') or '').strip(),
-                        # Col 6: QTY (Customer)
-                        str(item.get('customer_qty') or item.get('qty') or '').strip(),
-                        # Col 7: Ship To
-                        field('ship_to'),
-                        # Col 8: Customer contact
-                        field('customer_contact'),
-                        # Col 9: HS code
-                        str(item.get('hs_code') or data.get('hs_code') or '').strip(),
-                        # Col 10: Promise date (Customer)
-                        str(item.get('customer_promise_date') or '').strip(),
-                        # Col 11: RMS P.O Date (inbound_date)
-                        item_field('rms_order_date', 'inbound_date'),
-                        # Col 12: RMS P.O
-                        item_field('rms_po', 'rms_po'),
-                        # Col 13: Line No. (RMS)
-                        str(item.get('rms_line_num') or line_num or '').strip(),
-                        # Col 14: Description (RMS / part_received)
-                        item_desc,
-                        # Col 15: QTY (RMS)
-                        str(item.get('rms_qty') or item.get('qty') or '').strip(),
-                        # Col 16: Part No.
-                        str(item.get('part_no') or item.get('part_num') or '').strip(),
-                        # Col 17: Manufacturer
-                        str(item.get('manufacturer') or '').strip(),
-                        # Col 18: Vendor
-                        item_field('vendor', 'vendor'),
-                        # Col 19: Promise date (RMS)
-                        item_field('rms_need_by_date', 'promise_date'),
-                        # Col 20: Notes (RMS)
-                        item_field('notes', 'inbound_notes'),
-                        # Col 21: Vendor Contact
-                        field('vendor_contact'),
-                        # Col 22: Recieved Date
-                        field('received_date'),
-                        # Col 23: Carrier (Receiving)
-                        field('inbound_carrier'),
-                        # Col 24: Trackin/Pro# (Receiving)
-                        field('inbound_tracking'),
-                        # Col 25: L (Receiving)
-                        field('inbound_l'),
-                        # Col 26: W (Receiving)
-                        field('inbound_w'),
-                        # Col 27: H (Receiving)
-                        field('inbound_h'),
-                        # Col 28: Weight (Receiving)
-                        field('inbound_weight'),
-                        # Col 29: Notes (Receiving)
-                        field('receiving_notes'),
-                        # Col 30: L (Shipping)
-                        field('outbound_l'),
-                        # Col 31: W (Shipping)
-                        field('outbound_w'),
-                        # Col 32: H (Shipping)
-                        field('outbound_h'),
-                        # Col 33: Weight (Shipping)
-                        field('outbound_weight'),
-                        # Col 34: Carrier (Shipping)
-                        field('outbound_carrier'),
-                        # Col 35: Tracking/ Pro# (Shipping)
-                        field('outbound_tracking'),
-                        # Col 36: Customer contact (Shipping)
-                        field('customer_contact'),
-                        # Col 37: Notes (Shipping)
-                        field('outbound_notes'),
-                        # Col 38: Shipped
-                        field('shipped_date'),
-                        # Col 39: Packaginging/ Handling charges
-                        field('crating_charges'),
-                        # Col 40: Invoice Status
-                        field('invoice_status'),
-                    ]
-                else:
-                    row_data = [
-                        # Col A "Date"  -> the line's RMS Order Date
-                        item_field('rms_order_date', 'inbound_date'),
-                        # Col B "RMS P.O" -> the line's RMS P.O.
-                        item_field('rms_po', 'rms_po'),
-                        part_received_legacy,
-                        item_field('vendor', 'vendor'),
-                        # Col E "Promise date" -> the line's RMS Need by Date
-                        item_field('rms_need_by_date', 'promise_date'),
-                        item_field('notes', 'inbound_notes'),
-                        field('vendor_contact'),
-                        field('received_date'),
-                        field('inbound_carrier'),
-                        field('inbound_tracking'),
-                        field('inbound_l'),
-                        field('inbound_w'),
-                        field('inbound_h'),
-                        field('inbound_weight'),
-                        field('inbound_charges'),
-                        field('outbound_date'),
-                        field('customer'),
-                        field('customer_po'),
-                        field('rms_invoice'),
-                        field('ship_to'),
-                        line_num,
-                        str(item.get('hs_code') or data.get('hs_code') or '').strip(),
-                        field('shipped_date'),
-                        field('invoice_status'),
-                        field('outbound_l'),
-                        field('outbound_w'),
-                        field('outbound_h'),
-                        field('outbound_weight'),
-                        field('outbound_carrier'),
-                        field('outbound_tracking'),
-                        field('crating_charges'),
-                        field('shipping_charges'),
-                        field('customer_contact'),
-                        field('outbound_notes'),
-                    ]
-                
-                for col_idx, val in enumerate(row_data, 1):
-                    is_num = col_idx in numeric_cols
-                    sheet.cell(row=next_row, column=col_idx, value=cast_val(val, is_numeric=is_num))
-
-                if vendor_po_col:
-                    sheet.cell(row=next_row, column=vendor_po_col,
-                               value=cast_val(item.get('vendor_po')))
-
-                next_row += 1
-                
-            try:
-                wb.save(CURRENT_DB_PATH)
-            except PermissionError:
-                wb.close()
-                filename = os.path.basename(CURRENT_DB_PATH) if CURRENT_DB_PATH else 'database'
-                return jsonify({'error': f"The Excel file '{filename}' is currently open in another program (e.g. Microsoft Excel). Please close the file and try again."}), 500
-            wb.close()
-            
+        wb = openpyxl.load_workbook(CURRENT_DB_PATH)
+        if not CURRENT_SHEET or CURRENT_SHEET not in wb.sheetnames:
+            sheet = wb.active
         else:
-            return jsonify({'error': 'Unsupported file format for saving.'}), 400
-            
+            sheet = wb[CURRENT_SHEET]
+
+        fmt, effective_header_idx = detect_sheet_format(sheet, CURRENT_HEADER_ROW)
+
+        def cast_val(val, is_numeric=False):
+            if val is None:
+                return None
+            val_str = str(val).strip()
+            if val_str == "":
+                return None
+            if not is_numeric:
+                return val_str
+            try:
+                if val_str.isdigit():
+                    return int(val_str)
+                float_val = float(val_str)
+                if float_val.is_integer():
+                    return int(float_val)
+                return float_val
+            except ValueError:
+                return val_str
+
+        max_r = sheet.max_row
+        last_content_row = effective_header_idx
+        consecutive_empty = 0
+        max_scan_col = 41 if fmt == 'NEW_FORMAT' else 35
+        for r in range(effective_header_idx + 1, max_r + 1):
+            has_content = False
+            for c in range(1, max_scan_col):
+                val = sheet.cell(row=r, column=c).value
+                if val is not None and str(val).strip() != "":
+                    has_content = True
+                    break
+            if has_content:
+                last_content_row = r
+                consecutive_empty = 0
+            else:
+                consecutive_empty += 1
+                if consecutive_empty >= 100:
+                    break
+
+        next_row = last_content_row + 1
+
+        if fmt == 'NEW_FORMAT':
+            numeric_cols = {6, 15, 25, 26, 27, 28, 30, 31, 32, 33, 39}
+        else:
+            numeric_cols = {11, 12, 13, 14, 15, 25, 26, 27, 28, 31, 32}
+
+        vendor_po_col = None
+        if any(str(it.get('vendor_po') or '').strip() for it in items):
+            vendor_po_col = ensure_vendor_po_header_excel(sheet, effective_header_idx)
+
+        for item in items:
+            line_num = str(item.get('line_num', '')).strip()
+            item_desc = str(item.get('desc') or item.get('rms_description') or item.get('part_received', '')).strip()
+            part_received_legacy = str(item.get('part_received') or item.get('desc', '')).strip()
+
+            def field(key):
+                v = data.get(key)
+                return '' if v is None else str(v).strip()
+
+            def item_field(key, fallback_key=None):
+                v = item.get(key)
+                if v is not None and str(v).strip() != '':
+                    return str(v).strip()
+                return field(fallback_key) if fallback_key else ''
+
+            outbound_date_val = field('outbound_date') or field('date') or field('received_date')
+            notes_val = field('outbound_notes') or field('notes')
+            promise_date_val = field('promise_date') or field('need_by_date')
+
+            if fmt == 'NEW_FORMAT':
+                row_data = [
+                    # Col 1: Customer PO Date (outbound_date)
+                    outbound_date_val,
+                    # Col 2: Customer
+                    field('customer'),
+                    # Col 3: Customer P.O
+                    field('customer_po'),
+                    # Col 4: Line #
+                    line_num,
+                    # Col 5: Description (Customer)
+                    str(item.get('customer_description') or item.get('desc') or '').strip(),
+                    # Col 6: QTY (Customer)
+                    str(item.get('customer_qty') or item.get('qty') or '').strip(),
+                    # Col 7: Ship To
+                    field('ship_to'),
+                    # Col 8: Customer contact
+                    field('customer_contact'),
+                    # Col 9: HS code
+                    str(item.get('hs_code') or data.get('hs_code') or '').strip(),
+                    # Col 10: Promise date (Customer)
+                    str(item.get('customer_promise_date') or '').strip(),
+                    # Col 11: RMS P.O Date (inbound_date)
+                    item_field('rms_order_date', 'inbound_date') or outbound_date_val,
+                    # Col 12: RMS P.O
+                    item_field('rms_po', 'rms_po'),
+                    # Col 13: Line No. (RMS)
+                    str(item.get('rms_line_num') or line_num or '').strip(),
+                    # Col 14: Description (RMS / part_received)
+                    item_desc,
+                    # Col 15: QTY (RMS)
+                    str(item.get('rms_qty') or item.get('qty') or '').strip(),
+                    # Col 16: Part No.
+                    str(item.get('part_no') or item.get('part_num') or '').strip(),
+                    # Col 17: Manufacturer
+                    str(item.get('manufacturer') or '').strip(),
+                    # Col 18: Vendor
+                    item_field('vendor', 'vendor'),
+                    # Col 19: Promise date (RMS)
+                    item_field('rms_need_by_date', 'promise_date') or promise_date_val,
+                    # Col 20: Notes (RMS)
+                    item_field('notes', 'inbound_notes') or notes_val,
+                    # Col 21: Vendor Contact
+                    field('vendor_contact'),
+                    # Col 22: Recieved Date
+                    field('received_date') or outbound_date_val,
+                    # Col 23: Carrier (Receiving)
+                    field('inbound_carrier'),
+                    # Col 24: Trackin/Pro# (Receiving)
+                    field('inbound_tracking'),
+                    # Col 25: L (Receiving)
+                    field('inbound_l'),
+                    # Col 26: W (Receiving)
+                    field('inbound_w'),
+                    # Col 27: H (Receiving)
+                    field('inbound_h'),
+                    # Col 28: Weight (Receiving)
+                    field('inbound_weight'),
+                    # Col 29: Notes (Receiving)
+                    field('receiving_notes'),
+                    # Col 30: L (Shipping)
+                    field('outbound_l'),
+                    # Col 31: W (Shipping)
+                    field('outbound_w'),
+                    # Col 32: H (Shipping)
+                    field('outbound_h'),
+                    # Col 33: Weight (Shipping)
+                    field('outbound_weight'),
+                    # Col 34: Carrier (Shipping)
+                    field('outbound_carrier'),
+                    # Col 35: Tracking/ Pro# (Shipping)
+                    field('outbound_tracking'),
+                    # Col 36: Customer contact (Shipping)
+                    field('customer_contact'),
+                    # Col 37: Notes (Shipping)
+                    notes_val,
+                    # Col 38: Shipped
+                    field('shipped_date'),
+                    # Col 39: Packaginging/ Handling charges
+                    field('crating_charges'),
+                    # Col 40: Invoice Status
+                    field('invoice_status'),
+                ]
+            else:
+                row_data = [
+                    # Col A "Date"  -> the line's RMS Order Date
+                    item_field('rms_order_date', 'inbound_date') or outbound_date_val,
+                    # Col B "RMS P.O" -> the line's RMS P.O.
+                    item_field('rms_po', 'rms_po'),
+                    part_received_legacy,
+                    item_field('vendor', 'vendor'),
+                    # Col E "Promise date" -> the line's RMS Need by Date
+                    item_field('rms_need_by_date', 'promise_date') or promise_date_val,
+                    item_field('notes', 'inbound_notes') or notes_val,
+                    field('vendor_contact'),
+                    field('received_date') or outbound_date_val,
+                    field('inbound_carrier'),
+                    field('inbound_tracking'),
+                    field('inbound_l'),
+                    field('inbound_w'),
+                    field('inbound_h'),
+                    field('inbound_weight'),
+                    field('inbound_charges'),
+                    outbound_date_val,
+                    field('customer'),
+                    field('customer_po'),
+                    field('rms_invoice'),
+                    field('ship_to'),
+                    line_num,
+                    str(item.get('hs_code') or data.get('hs_code') or '').strip(),
+                    field('shipped_date'),
+                    field('invoice_status'),
+                    field('outbound_l'),
+                    field('outbound_w'),
+                    field('outbound_h'),
+                    field('outbound_weight'),
+                    field('outbound_carrier'),
+                    field('outbound_tracking'),
+                    field('crating_charges'),
+                    field('shipping_charges'),
+                    field('customer_contact'),
+                    notes_val,
+                ]
+
+            for col_idx, val in enumerate(row_data, 1):
+                is_num = col_idx in numeric_cols
+                sheet.cell(row=next_row, column=col_idx, value=cast_val(val, is_numeric=is_num))
+
+            if vendor_po_col:
+                sheet.cell(row=next_row, column=vendor_po_col,
+                           value=cast_val(item.get('vendor_po')))
+
+            next_row += 1
+
+        try:
+            wb.save(CURRENT_DB_PATH)
+        except PermissionError:
+            wb.close()
+            filename = os.path.basename(CURRENT_DB_PATH) if CURRENT_DB_PATH else 'database'
+            return False, f"The Excel file '{filename}' is currently open in another program (e.g. Microsoft Excel). Please close the file and try again."
+        wb.close()
+
         # Sync saved customer, address, and contact to customers_data.json
         save_cust = str(data.get('customer') or '').strip()
         save_addr = str(data.get('ship_to') or '').strip()
@@ -1553,11 +1548,178 @@ def save_order():
             except Exception as ex_json:
                 print(f"Error syncing new order customer data: {ex_json}")
 
-        return jsonify({'success': True, 'message': 'Order saved successfully!'})
-        
+        return True, 'Order saved successfully!'
+
     except Exception as e:
-        print(f"Error saving order: {e}")
-        return jsonify({'error': f"Failed to save order: {str(e)}"}), 500
+        print(f"Error writing order to excel: {e}")
+        return False, str(e)
+
+
+RMS_ORDERS_BASE_DIR = os.environ.get('RMS_ORDERS_BASE_DIR', r'Z:\RMS Orders')
+
+def get_target_storage_dir(customer, po_number):
+    """
+    Resolves target storage path based on customer:
+    - GE:   Z:\RMS Orders\GE\<po>\attachements
+    - Jord: Z:\RMS Orders\Jord\<po>\pdfs
+    """
+    cust_norm = str(customer or '').strip().lower()
+    folder_cust = 'GE' if 'ge' in cust_norm else 'Jord'
+    subfolder = 'attachements' if folder_cust == 'GE' else 'pdfs'
+    return os.path.join(RMS_ORDERS_BASE_DIR, folder_cust, str(po_number).strip(), subfolder)
+
+
+@app.route('/api/save-order', methods=['POST'])
+def save_order():
+    if not app.testing and session.get('role') != 'admin':
+        return jsonify({'error': 'Forbidden. Only administrators can access this section.'}), 403
+
+    data = request.json
+    if not data:
+        return jsonify({'error': 'No data provided'}), 400
+
+    success, msg = write_order_to_excel(data)
+    if not success:
+        status_code = 500 if 'currently open in another program' in msg or 'Error' in msg else 400
+        return jsonify({'error': msg}), status_code
+
+    return jsonify({'success': True, 'message': msg})
+
+
+@app.route('/api/pending-orders', methods=['GET'])
+def get_pending_orders():
+    if not app.testing and session.get('role') != 'admin':
+        return jsonify({'error': 'Forbidden. Only administrators can access this section.'}), 403
+
+    db = get_mongo_db()
+    if db is None:
+        return jsonify({'error': 'MongoDB is not connected. Pending orders unavailable.'}), 500
+
+    try:
+        cursor = db['pending_orders'].find({'status': {'$in': ['pending', 'updated']}}).sort('updated_at', -1)
+        orders = []
+        for doc in cursor:
+            doc['id'] = str(doc.get('_id'))
+            if 'created_at' in doc and isinstance(doc['created_at'], datetime):
+                doc['created_at'] = doc['created_at'].isoformat()
+            if 'updated_at' in doc and isinstance(doc['updated_at'], datetime):
+                doc['updated_at'] = doc['updated_at'].isoformat()
+            orders.append(doc)
+        return jsonify({'success': True, 'pending_orders': orders})
+    except Exception as e:
+        print(f"Error retrieving pending orders: {e}")
+        return jsonify({'error': f"Failed to retrieve pending orders: {str(e)}"}), 500
+
+
+@app.route('/api/pending-orders/<po_id>', methods=['GET'])
+def get_pending_order_detail(po_id):
+    if not app.testing and session.get('role') != 'admin':
+        return jsonify({'error': 'Forbidden. Only administrators can access this section.'}), 403
+
+    db = get_mongo_db()
+    if db is None:
+        return jsonify({'error': 'MongoDB is not connected.'}), 500
+
+    try:
+        doc = db['pending_orders'].find_one({'$or': [{'_id': po_id}, {'customer_po': po_id}]})
+        if not doc:
+            return jsonify({'error': 'Pending order not found.'}), 404
+        doc['id'] = str(doc.get('_id'))
+        if 'created_at' in doc and isinstance(doc['created_at'], datetime):
+            doc['created_at'] = doc['created_at'].isoformat()
+        if 'updated_at' in doc and isinstance(doc['updated_at'], datetime):
+            doc['updated_at'] = doc['updated_at'].isoformat()
+        return jsonify({'success': True, 'order': doc})
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+
+@app.route('/api/pending-orders/<po_id>/accept', methods=['POST'])
+def accept_pending_order(po_id):
+    if not app.testing and session.get('role') != 'admin':
+        return jsonify({'error': 'Forbidden. Only administrators can access this section.'}), 403
+
+    db = get_mongo_db()
+    if db is None:
+        return jsonify({'error': 'MongoDB is not connected.'}), 500
+
+    try:
+        doc = db['pending_orders'].find_one({'$or': [{'_id': po_id}, {'customer_po': po_id}]})
+        if not doc:
+            return jsonify({'error': 'Pending order not found.'}), 404
+
+        req_data = request.get_json(silent=True) or {}
+        order_data = dict(doc)
+        if req_data:
+            order_data.update(req_data)
+
+        success, msg = write_order_to_excel(order_data)
+        if not success:
+            status_code = 500 if 'currently open in another program' in msg or 'Error' in msg else 400
+            return jsonify({'error': f"Failed to add order to Excel: {msg}"}), status_code
+
+        db['pending_orders'].update_one(
+            {'_id': doc['_id']},
+            {'$set': {
+                'status': 'accepted',
+                'accepted_by': session.get('username', 'admin'),
+                'accepted_at': datetime.utcnow()
+            }}
+        )
+        return jsonify({'success': True, 'message': f"Order {po_id} accepted and written to Excel sheet!"})
+    except Exception as e:
+        print(f"Error accepting pending order: {e}")
+        return jsonify({'error': str(e)}), 500
+
+
+@app.route('/api/pending-orders/<po_id>/delete', methods=['POST', 'DELETE'])
+def delete_pending_order(po_id):
+    if not app.testing and session.get('role') != 'admin':
+        return jsonify({'error': 'Forbidden. Only administrators can access this section.'}), 403
+
+    db = get_mongo_db()
+    if db is None:
+        return jsonify({'error': 'MongoDB is not connected.'}), 500
+
+    try:
+        doc = db['pending_orders'].find_one({'$or': [{'_id': po_id}, {'customer_po': po_id}]})
+        if not doc:
+            return jsonify({'error': 'Pending order not found.'}), 404
+
+        db['pending_orders'].update_one(
+            {'_id': doc['_id']},
+            {'$set': {
+                'status': 'rejected',
+                'rejected_by': session.get('username', 'admin'),
+                'rejected_at': datetime.utcnow()
+            }}
+        )
+        return jsonify({'success': True, 'message': f"Pending order {po_id} rejected and removed."})
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+
+@app.route('/api/pending-orders/<po_id>/pdf', methods=['GET'])
+def get_pending_order_pdf(po_id):
+    if not app.testing and session.get('role') != 'admin':
+        return jsonify({'error': 'Forbidden. Only administrators can access this section.'}), 403
+
+    db = get_mongo_db()
+    if db is None:
+        return jsonify({'error': 'MongoDB is not connected.'}), 500
+
+    try:
+        doc = db['pending_orders'].find_one({'$or': [{'_id': po_id}, {'customer_po': po_id}]})
+        if not doc:
+            return jsonify({'error': 'Pending order not found.'}), 404
+
+        pdf_path = doc.get('pdf_path')
+        if not pdf_path or not os.path.exists(pdf_path):
+            return jsonify({'error': f"PDF file not found on disk at {pdf_path}"}), 404
+
+        return send_from_directory(os.path.dirname(pdf_path), os.path.basename(pdf_path))
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
 
 
 @app.route('/api/generate', methods=['POST'])

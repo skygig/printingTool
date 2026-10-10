@@ -146,3 +146,4 @@ qr-scanner-app/.env.local
 .bugfix_backup*/
 
 *.pdf
+example-customer-emails/*
