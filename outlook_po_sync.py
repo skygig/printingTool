@@ -44,6 +44,7 @@ RMS_ORDERS_BASE_DIR = os.environ.get('RMS_ORDERS_BASE_DIR', r'Z:\RMS Orders')
 # Customer domain recognition
 GE_DOMAINS = ['gevernova.com', 'ge.com', 'geaerospace.com', 'geenergy.com']
 JORD_DOMAINS = ['jordenergy.com.au', 'jord.com.au', 'jord.com']
+TEST_EMAILS = ['developer.akash8@gmail.com']
 
 
 def get_mongo_db():
@@ -95,6 +96,23 @@ def process_po_pdf(pdf_path, email_metadata=None, base_storage_dir=None, db=None
     customer = data.get('customer', 'UNKNOWN')
     po_num = str(data.get('customer_po') or '').strip()
     items = data.get('items', [])
+
+    # Fallback customer from email metadata/subject if UNKNOWN
+    if customer == 'UNKNOWN' and email_metadata:
+        subj = (email_metadata.get('subject') or '').lower()
+        if 'ge' in subj:
+            customer = 'GE'
+        elif 'jord' in subj:
+            customer = 'Jord'
+
+    # Fallback PO number from email subject if not detected in PDF
+    if not po_num and email_metadata:
+        import re
+        subj = email_metadata.get('subject') or ''
+        po_match = re.search(r'(?:PO\s*(?:Number|No\.?|#)?|Order\s*(?:No\.?|#)?)\s*[:#\-]?\s*([A-Za-z0-9\-]+)', subj, re.I)
+        if po_match:
+            po_num = po_match.group(1).strip()
+            print(f"[INFO] Fallback: Extracted PO #{po_num} from email subject: '{subj}'")
 
     if not po_num:
         print(f"[SKIP] No PO number detected in {os.path.basename(pdf_path)}.")
@@ -210,6 +228,39 @@ def process_eml_file(eml_path, base_storage_dir=None, db=None):
     return processed_any
 
 
+def get_sender_smtp_address(message):
+    """
+    Extracts the clean SMTP email address from an Outlook MailItem,
+    handling Exchange DN addresses, Office 365, and direct SMTP.
+    """
+    try:
+        if getattr(message, 'SenderEmailType', '') == 'SMTP':
+            return (message.SenderEmailAddress or '').strip().lower()
+
+        # Try MAPI PropertyAccessor PR_SMTP_ADDRESS (0x5D01001F)
+        try:
+            prop = "http://schemas.microsoft.com/mapi/proptag/0x5D01001F"
+            smtp = message.PropertyAccessor.GetProperty(prop)
+            if smtp and '@' in smtp:
+                return smtp.strip().lower()
+        except Exception:
+            pass
+
+        # Try ExchangeUser object
+        try:
+            sender = message.Sender
+            if sender:
+                ex_user = sender.GetExchangeUser()
+                if ex_user and ex_user.PrimarySmtpAddress:
+                    return ex_user.PrimarySmtpAddress.strip().lower()
+        except Exception:
+            pass
+
+        return (getattr(message, 'SenderEmailAddress', '') or '').strip().lower()
+    except Exception:
+        return ""
+
+
 def scan_outlook_desktop_inbox(folder_name=None, unread_only=True, mark_read=True):
     """
     Connects to Windows Desktop Outlook via Python COM (win32com.client)
@@ -234,6 +285,11 @@ def scan_outlook_desktop_inbox(folder_name=None, unread_only=True, mark_read=Tru
         return
 
     messages = inbox.Items
+    try:
+        messages.Sort("[ReceivedTime]", True)
+    except Exception:
+        pass
+
     if unread_only:
         messages = messages.Restrict("[UnRead] = True")
 
@@ -244,27 +300,22 @@ def scan_outlook_desktop_inbox(folder_name=None, unread_only=True, mark_read=Tru
     with tempfile.TemporaryDirectory() as tmp_dir:
         for message in list(messages):
             try:
-                sender_email = ""
-                try:
-                    sender_email = message.SenderEmailAddress or ""
-                except Exception:
-                    pass
-
-                sender_name = ""
-                try:
-                    sender_name = message.SenderName or ""
-                except Exception:
-                    pass
-
-                subject = message.Subject or ""
+                sender_email = get_sender_smtp_address(message)
+                sender_name = str(getattr(message, 'SenderName', '') or '').strip()
+                subject = str(getattr(message, 'Subject', '') or '').strip()
                 combined_sender = (sender_email + " " + sender_name).lower()
+                clean_test_emails = [e.strip().lower() for e in TEST_EMAILS if e.strip()]
 
-                # Check if sender matches GE or Jord
+                # Check if sender matches GE, Jord, or Test emails
                 is_ge = any(d in combined_sender for d in GE_DOMAINS) or 'ge' in subject.lower()
                 is_jord = any(d in combined_sender for d in JORD_DOMAINS) or 'jord' in subject.lower()
+                is_test = any(t in combined_sender or t == sender_email for t in clean_test_emails)
 
-                if not (is_ge or is_jord):
+                if not (is_ge or is_jord or is_test):
                     continue
+
+                if is_test:
+                    print(f"[TEST] Processing test email from: {sender_email or combined_sender} | Subject: '{subject}'")
 
                 attachments = message.Attachments
                 if attachments.Count == 0:
