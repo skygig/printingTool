@@ -78,7 +78,11 @@ def get_mongo_db():
         return None
     if MONGO_CLIENT is None:
         try:
-            kwargs = {'serverSelectionTimeoutMS': 2500}
+            kwargs = {
+                'serverSelectionTimeoutMS': 10000,
+                'connectTimeoutMS': 10000,
+                'socketTimeoutMS': 10000
+            }
             try:
                 import certifi
                 kwargs['tlsCAFile'] = certifi.where()

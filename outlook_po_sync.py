@@ -17,7 +17,7 @@ import sys
 import json
 import shutil
 import tempfile
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import pymongo
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -100,9 +100,9 @@ def get_mongo_db():
 
     try:
         kwargs = {
-            'serverSelectionTimeoutMS': 3000,
-            'connectTimeoutMS': 3000,
-            'socketTimeoutMS': 3000
+            'serverSelectionTimeoutMS': 10000,
+            'connectTimeoutMS': 10000,
+            'socketTimeoutMS': 10000
         }
         try:
             import certifi
@@ -260,7 +260,7 @@ def process_po_pdf(pdf_path, email_metadata=None, base_storage_dir=None, db=None
 
     # Check existing status from local file or MongoDB
     is_update = already_on_disk
-    now = datetime.utcnow()
+    now = datetime.now(timezone.utc)
 
     record = {
         '_id': po_num,
