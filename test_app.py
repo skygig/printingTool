@@ -1677,7 +1677,44 @@ class TestDocumentGeneratorApp(unittest.TestCase):
             admin_get = self.app.get('/api/pending-orders')
             self.assertEqual(admin_get.status_code, 200)
             self.assertTrue(admin_get.get_json().get('success'))
-            print("  Pending Orders API authorization and folder paths verified successfully!")
+
+            # 5. Verify local JSON fallback persistence and endpoints
+            from app import LOCAL_PENDING_FILE, load_local_pending_orders, save_local_pending_orders
+            test_pending = {
+                'TEST_LOCAL_PO_999': {
+                    '_id': 'TEST_LOCAL_PO_999',
+                    'customer_po': 'TEST_LOCAL_PO_999',
+                    'customer': 'GE',
+                    'status': 'pending',
+                    'items': [{'item_code': 'WIDGET-X', 'quantity': 10, 'description': 'Fallback Widget'}]
+                }
+            }
+            save_local_pending_orders(test_pending)
+            admin_get_fallback = self.app.get('/api/pending-orders')
+            self.assertEqual(admin_get_fallback.status_code, 200)
+            orders_list = admin_get_fallback.get_json().get('pending_orders', [])
+            po_ids = [o.get('customer_po') for o in orders_list]
+            self.assertIn('TEST_LOCAL_PO_999', po_ids)
+
+            # Detail route
+            detail_res = self.app.get('/api/pending-orders/TEST_LOCAL_PO_999')
+            self.assertEqual(detail_res.status_code, 200)
+            self.assertEqual(detail_res.get_json().get('order', {}).get('customer'), 'GE')
+
+            # Delete / Reject route
+            del_res = self.app.post('/api/pending-orders/TEST_LOCAL_PO_999/delete')
+            self.assertEqual(del_res.status_code, 200)
+            updated_data = load_local_pending_orders()
+            self.assertEqual(updated_data.get('TEST_LOCAL_PO_999', {}).get('status'), 'rejected')
+
+            # Cleanup
+            if os.path.exists(LOCAL_PENDING_FILE):
+                try:
+                    os.remove(LOCAL_PENDING_FILE)
+                except Exception:
+                    pass
+
+            print("  Pending Orders API authorization, folder paths, and local fallback verified successfully!")
         finally:
             app.config['TESTING'] = True
             app.testing = True

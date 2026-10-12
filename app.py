@@ -78,7 +78,13 @@ def get_mongo_db():
         return None
     if MONGO_CLIENT is None:
         try:
-            MONGO_CLIENT = pymongo.MongoClient(MONGODB_URI, serverSelectionTimeoutMS=2000)
+            kwargs = {'serverSelectionTimeoutMS': 2500}
+            try:
+                import certifi
+                kwargs['tlsCAFile'] = certifi.where()
+            except Exception:
+                pass
+            MONGO_CLIENT = pymongo.MongoClient(MONGODB_URI, **kwargs)
         except Exception as e:
             print(f"MongoDB connection error: {e}")
             return None
@@ -1558,7 +1564,7 @@ def write_order_to_excel(data):
 RMS_ORDERS_BASE_DIR = os.environ.get('RMS_ORDERS_BASE_DIR', r'Z:\RMS Orders')
 
 def get_target_storage_dir(customer, po_number):
-    """
+    r"""
     Resolves target storage path based on customer:
     - GE:   Z:\RMS Orders\GE\<po>\attachements
     - Jord: Z:\RMS Orders\Jord\<po>\pdfs
@@ -1586,29 +1592,69 @@ def save_order():
     return jsonify({'success': True, 'message': msg})
 
 
+LOCAL_PENDING_FILE = os.path.join(BASE_DIR, 'pending_orders_local.json')
+
+def load_local_pending_orders():
+    if os.path.exists(LOCAL_PENDING_FILE):
+        try:
+            with open(LOCAL_PENDING_FILE, 'r', encoding='utf-8') as f:
+                data = json.load(f)
+                if isinstance(data, dict):
+                    return data
+        except Exception as e:
+            print(f"Error loading local pending orders: {e}")
+    return {}
+
+def save_local_pending_orders(data):
+    try:
+        with open(LOCAL_PENDING_FILE, 'w', encoding='utf-8') as f:
+            json.dump(data, f, indent=2)
+        return True
+    except Exception as e:
+        print(f"Error saving local pending orders: {e}")
+        return False
+
+
 @app.route('/api/pending-orders', methods=['GET'])
 def get_pending_orders():
     if not app.testing and session.get('role') != 'admin':
         return jsonify({'error': 'Forbidden. Only administrators can access this section.'}), 403
 
-    db = get_mongo_db()
-    if db is None:
-        return jsonify({'error': 'MongoDB is not connected. Pending orders unavailable.'}), 500
+    orders = []
+    seen_ids = set()
 
-    try:
-        cursor = db['pending_orders'].find({'status': {'$in': ['pending', 'updated']}}).sort('updated_at', -1)
-        orders = []
-        for doc in cursor:
-            doc['id'] = str(doc.get('_id'))
-            if 'created_at' in doc and isinstance(doc['created_at'], datetime):
-                doc['created_at'] = doc['created_at'].isoformat()
-            if 'updated_at' in doc and isinstance(doc['updated_at'], datetime):
-                doc['updated_at'] = doc['updated_at'].isoformat()
-            orders.append(doc)
-        return jsonify({'success': True, 'pending_orders': orders})
-    except Exception as e:
-        print(f"Error retrieving pending orders: {e}")
-        return jsonify({'error': f"Failed to retrieve pending orders: {str(e)}"}), 500
+    # 1. Try fetching from MongoDB
+    db = get_mongo_db()
+    if db is not None:
+        try:
+            cursor = db['pending_orders'].find({'status': {'$in': ['pending', 'updated']}}).sort('updated_at', -1)
+            for doc in cursor:
+                doc['id'] = str(doc.get('_id'))
+                if 'created_at' in doc and isinstance(doc['created_at'], datetime):
+                    doc['created_at'] = doc['created_at'].isoformat()
+                if 'updated_at' in doc and isinstance(doc['updated_at'], datetime):
+                    doc['updated_at'] = doc['updated_at'].isoformat()
+                orders.append(doc)
+                seen_ids.add(str(doc.get('_id')))
+                if doc.get('customer_po'):
+                    seen_ids.add(str(doc.get('customer_po')))
+        except Exception as e:
+            print(f"[WARNING] MongoDB get_pending_orders failed: {e}. Falling back to local storage.")
+
+    # 2. Merge / fallback to local file
+    local_data = load_local_pending_orders()
+    for po_id, doc in local_data.items():
+        if doc.get('status') in ['pending', 'updated']:
+            doc_id = str(doc.get('_id') or po_id)
+            cust_po = str(doc.get('customer_po') or po_id)
+            if doc_id not in seen_ids and cust_po not in seen_ids:
+                doc['id'] = doc_id
+                orders.append(doc)
+                seen_ids.add(doc_id)
+                seen_ids.add(cust_po)
+
+    orders.sort(key=lambda x: str(x.get('updated_at') or x.get('created_at') or ''), reverse=True)
+    return jsonify({'success': True, 'pending_orders': orders})
 
 
 @app.route('/api/pending-orders/<po_id>', methods=['GET'])
@@ -1616,22 +1662,32 @@ def get_pending_order_detail(po_id):
     if not app.testing and session.get('role') != 'admin':
         return jsonify({'error': 'Forbidden. Only administrators can access this section.'}), 403
 
+    doc = None
     db = get_mongo_db()
-    if db is None:
-        return jsonify({'error': 'MongoDB is not connected.'}), 500
+    if db is not None:
+        try:
+            doc = db['pending_orders'].find_one({'$or': [{'_id': po_id}, {'customer_po': po_id}]})
+        except Exception as e:
+            print(f"[WARNING] MongoDB find_one failed: {e}")
 
-    try:
-        doc = db['pending_orders'].find_one({'$or': [{'_id': po_id}, {'customer_po': po_id}]})
+    if not doc:
+        local_data = load_local_pending_orders()
+        doc = local_data.get(po_id)
         if not doc:
-            return jsonify({'error': 'Pending order not found.'}), 404
-        doc['id'] = str(doc.get('_id'))
-        if 'created_at' in doc and isinstance(doc['created_at'], datetime):
-            doc['created_at'] = doc['created_at'].isoformat()
-        if 'updated_at' in doc and isinstance(doc['updated_at'], datetime):
-            doc['updated_at'] = doc['updated_at'].isoformat()
-        return jsonify({'success': True, 'order': doc})
-    except Exception as e:
-        return jsonify({'error': str(e)}), 500
+            for k, v in local_data.items():
+                if str(v.get('customer_po', '')).strip().lower() == str(po_id).strip().lower():
+                    doc = v
+                    break
+
+    if not doc:
+        return jsonify({'error': 'Pending order not found.'}), 404
+
+    doc['id'] = str(doc.get('_id', po_id))
+    if 'created_at' in doc and isinstance(doc['created_at'], datetime):
+        doc['created_at'] = doc['created_at'].isoformat()
+    if 'updated_at' in doc and isinstance(doc['updated_at'], datetime):
+        doc['updated_at'] = doc['updated_at'].isoformat()
+    return jsonify({'success': True, 'order': doc})
 
 
 @app.route('/api/pending-orders/<po_id>/accept', methods=['POST'])
@@ -1639,37 +1695,66 @@ def accept_pending_order(po_id):
     if not app.testing and session.get('role') != 'admin':
         return jsonify({'error': 'Forbidden. Only administrators can access this section.'}), 403
 
+    doc = None
     db = get_mongo_db()
-    if db is None:
-        return jsonify({'error': 'MongoDB is not connected.'}), 500
+    if db is not None:
+        try:
+            doc = db['pending_orders'].find_one({'$or': [{'_id': po_id}, {'customer_po': po_id}]})
+        except Exception as e:
+            print(f"[WARNING] MongoDB find_one failed: {e}")
 
-    try:
-        doc = db['pending_orders'].find_one({'$or': [{'_id': po_id}, {'customer_po': po_id}]})
+    local_data = load_local_pending_orders()
+    local_key = po_id if po_id in local_data else None
+    if not doc:
+        doc = local_data.get(po_id)
         if not doc:
-            return jsonify({'error': 'Pending order not found.'}), 404
+            for k, v in local_data.items():
+                if str(v.get('customer_po', '')).strip().lower() == str(po_id).strip().lower():
+                    doc = v
+                    local_key = k
+                    break
 
-        req_data = request.get_json(silent=True) or {}
-        order_data = dict(doc)
-        if req_data:
-            order_data.update(req_data)
+    if not doc:
+        return jsonify({'error': 'Pending order not found.'}), 404
 
-        success, msg = write_order_to_excel(order_data)
-        if not success:
-            status_code = 500 if 'currently open in another program' in msg or 'Error' in msg else 400
-            return jsonify({'error': f"Failed to add order to Excel: {msg}"}), status_code
+    req_data = request.get_json(silent=True) or {}
+    order_data = dict(doc)
+    if req_data:
+        order_data.update(req_data)
 
-        db['pending_orders'].update_one(
-            {'_id': doc['_id']},
-            {'$set': {
-                'status': 'accepted',
-                'accepted_by': session.get('username', 'admin'),
-                'accepted_at': datetime.utcnow()
-            }}
-        )
-        return jsonify({'success': True, 'message': f"Order {po_id} accepted and written to Excel sheet!"})
-    except Exception as e:
-        print(f"Error accepting pending order: {e}")
-        return jsonify({'error': str(e)}), 500
+    success, msg = write_order_to_excel(order_data)
+    if not success:
+        status_code = 500 if 'currently open in another program' in msg or 'Error' in msg else 400
+        return jsonify({'error': f"Failed to add order to Excel: {msg}"}), status_code
+
+    if db is not None:
+        try:
+            db['pending_orders'].update_one(
+                {'$or': [{'_id': doc.get('_id', po_id)}, {'customer_po': po_id}]},
+                {'$set': {
+                    'status': 'accepted',
+                    'accepted_by': session.get('username', 'admin'),
+                    'accepted_at': datetime.utcnow()
+                }}
+            )
+        except Exception as e:
+            print(f"[WARNING] MongoDB update failed: {e}")
+
+    target_key = local_key or (po_id if po_id in local_data else doc.get('customer_po'))
+    if target_key and target_key in local_data:
+        local_data[target_key]['status'] = 'accepted'
+        local_data[target_key]['accepted_by'] = session.get('username', 'admin')
+        local_data[target_key]['accepted_at'] = datetime.utcnow().isoformat()
+        save_local_pending_orders(local_data)
+    elif doc:
+        doc_copy = dict(doc)
+        doc_copy['status'] = 'accepted'
+        doc_copy['accepted_by'] = session.get('username', 'admin')
+        doc_copy['accepted_at'] = datetime.utcnow().isoformat()
+        local_data[str(doc.get('_id', po_id))] = doc_copy
+        save_local_pending_orders(local_data)
+
+    return jsonify({'success': True, 'message': f"Order {po_id} accepted and written to Excel sheet!"})
 
 
 @app.route('/api/pending-orders/<po_id>/delete', methods=['POST', 'DELETE'])
@@ -1677,26 +1762,56 @@ def delete_pending_order(po_id):
     if not app.testing and session.get('role') != 'admin':
         return jsonify({'error': 'Forbidden. Only administrators can access this section.'}), 403
 
+    doc = None
     db = get_mongo_db()
-    if db is None:
-        return jsonify({'error': 'MongoDB is not connected.'}), 500
+    if db is not None:
+        try:
+            doc = db['pending_orders'].find_one({'$or': [{'_id': po_id}, {'customer_po': po_id}]})
+        except Exception as e:
+            print(f"[WARNING] MongoDB find_one failed: {e}")
 
-    try:
-        doc = db['pending_orders'].find_one({'$or': [{'_id': po_id}, {'customer_po': po_id}]})
+    local_data = load_local_pending_orders()
+    local_key = po_id if po_id in local_data else None
+    if not doc:
+        doc = local_data.get(po_id)
         if not doc:
-            return jsonify({'error': 'Pending order not found.'}), 404
+            for k, v in local_data.items():
+                if str(v.get('customer_po', '')).strip().lower() == str(po_id).strip().lower():
+                    doc = v
+                    local_key = k
+                    break
 
-        db['pending_orders'].update_one(
-            {'_id': doc['_id']},
-            {'$set': {
-                'status': 'rejected',
-                'rejected_by': session.get('username', 'admin'),
-                'rejected_at': datetime.utcnow()
-            }}
-        )
-        return jsonify({'success': True, 'message': f"Pending order {po_id} rejected and removed."})
-    except Exception as e:
-        return jsonify({'error': str(e)}), 500
+    if not doc:
+        return jsonify({'error': 'Pending order not found.'}), 404
+
+    if db is not None:
+        try:
+            db['pending_orders'].update_one(
+                {'$or': [{'_id': doc.get('_id', po_id)}, {'customer_po': po_id}]},
+                {'$set': {
+                    'status': 'rejected',
+                    'rejected_by': session.get('username', 'admin'),
+                    'rejected_at': datetime.utcnow()
+                }}
+            )
+        except Exception as e:
+            print(f"[WARNING] MongoDB update failed: {e}")
+
+    target_key = local_key or (po_id if po_id in local_data else doc.get('customer_po'))
+    if target_key and target_key in local_data:
+        local_data[target_key]['status'] = 'rejected'
+        local_data[target_key]['rejected_by'] = session.get('username', 'admin')
+        local_data[target_key]['rejected_at'] = datetime.utcnow().isoformat()
+        save_local_pending_orders(local_data)
+    elif doc:
+        doc_copy = dict(doc)
+        doc_copy['status'] = 'rejected'
+        doc_copy['rejected_by'] = session.get('username', 'admin')
+        doc_copy['rejected_at'] = datetime.utcnow().isoformat()
+        local_data[str(doc.get('_id', po_id))] = doc_copy
+        save_local_pending_orders(local_data)
+
+    return jsonify({'success': True, 'message': f"Pending order {po_id} rejected and removed."})
 
 
 @app.route('/api/pending-orders/<po_id>/pdf', methods=['GET'])
@@ -1704,22 +1819,31 @@ def get_pending_order_pdf(po_id):
     if not app.testing and session.get('role') != 'admin':
         return jsonify({'error': 'Forbidden. Only administrators can access this section.'}), 403
 
+    doc = None
     db = get_mongo_db()
-    if db is None:
-        return jsonify({'error': 'MongoDB is not connected.'}), 500
+    if db is not None:
+        try:
+            doc = db['pending_orders'].find_one({'$or': [{'_id': po_id}, {'customer_po': po_id}]})
+        except Exception as e:
+            print(f"[WARNING] MongoDB find_one failed: {e}")
 
-    try:
-        doc = db['pending_orders'].find_one({'$or': [{'_id': po_id}, {'customer_po': po_id}]})
+    if not doc:
+        local_data = load_local_pending_orders()
+        doc = local_data.get(po_id)
         if not doc:
-            return jsonify({'error': 'Pending order not found.'}), 404
+            for k, v in local_data.items():
+                if str(v.get('customer_po', '')).strip().lower() == str(po_id).strip().lower():
+                    doc = v
+                    break
 
-        pdf_path = doc.get('pdf_path')
-        if not pdf_path or not os.path.exists(pdf_path):
-            return jsonify({'error': f"PDF file not found on disk at {pdf_path}"}), 404
+    if not doc:
+        return jsonify({'error': 'Pending order not found.'}), 404
 
-        return send_from_directory(os.path.dirname(pdf_path), os.path.basename(pdf_path))
-    except Exception as e:
-        return jsonify({'error': str(e)}), 500
+    pdf_path = doc.get('pdf_path')
+    if not pdf_path or not os.path.exists(pdf_path):
+        return jsonify({'error': f"PDF file not found on disk at {pdf_path}"}), 404
+
+    return send_from_directory(os.path.dirname(pdf_path), os.path.basename(pdf_path))
 
 
 @app.route('/api/generate', methods=['POST'])
