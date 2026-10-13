@@ -3146,6 +3146,20 @@ body.light-theme .btn-copy-cred:hover {
     gap: 4px;
 }
 
+.badge-status-existing {
+    background: #fef9c3;
+    color: #854d0e;
+    border: 1px solid #fef08a;
+    font-weight: 700;
+    padding: 3px 8px;
+    border-radius: 6px;
+    font-size: 11.5px;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+}
+
+
 .pending-orders-table th {
     font-weight: 650;
     color: #475569;
@@ -3213,5 +3227,142 @@ body.light-theme .btn-copy-cred:hover {
     background: #ef4444;
     color: #ffffff;
     border-color: #ef4444;
+}
+
+.btn-action-diff {
+    background: #fffbeb;
+    color: #92400e;
+    border: 1px solid #fcd34d;
+    padding: 5px 12px;
+    border-radius: 6px;
+    font-size: 12px;
+    font-weight: 700;
+    cursor: pointer;
+    transition: all 0.15s ease;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.btn-action-diff:hover {
+    background: #fde68a;
+    color: #78350f;
+    border-color: #f59e0b;
+    box-shadow: 0 2px 4px rgba(245, 158, 11, 0.15);
+}
+
+/* GitHub-Style PO Revision Diff Styles */
+.diff-container {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 16px;
+    margin-top: 14px;
+}
+
+@media (max-width: 900px) {
+    .diff-container {
+        grid-template-columns: 1fr;
+    }
+}
+
+.diff-panel {
+    background: #ffffff;
+    border: 1px solid #e2e8f0;
+    border-radius: 12px;
+    padding: 14px 16px;
+    display: flex;
+    flex-direction: column;
+}
+
+.diff-panel-old {
+    border-top: 4px solid #94a3b8;
+    background: #fafbfc;
+}
+
+.diff-panel-new {
+    border-top: 4px solid #22c55e;
+    background: #ffffff;
+}
+
+.diff-panel-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 12px;
+    padding-bottom: 8px;
+    border-bottom: 1px solid #e2e8f0;
+}
+
+.diff-tag-added {
+    background: #dcfce7;
+    color: #15803d;
+    font-size: 11px;
+    font-weight: 700;
+    padding: 2px 7px;
+    border-radius: 4px;
+    border: 1px solid #86efac;
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+}
+
+.diff-tag-removed {
+    background: #fee2e2;
+    color: #b91c1c;
+    font-size: 11px;
+    font-weight: 700;
+    padding: 2px 7px;
+    border-radius: 4px;
+    border: 1px solid #fca5a5;
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+}
+
+.diff-tag-modified {
+    background: #fef3c7;
+    color: #b45309;
+    font-size: 11px;
+    font-weight: 700;
+    padding: 2px 7px;
+    border-radius: 4px;
+    border: 1px solid #fcd34d;
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+}
+
+.diff-val-added {
+    background: #dcfce7 !important;
+    color: #166534 !important;
+    font-weight: 700;
+    padding: 2px 6px;
+    border-radius: 4px;
+    display: inline-block;
+}
+
+.diff-val-removed {
+    background: #fee2e2 !important;
+    color: #991b1b !important;
+    text-decoration: line-through;
+    padding: 2px 6px;
+    border-radius: 4px;
+    display: inline-block;
+    margin-right: 4px;
+}
+
+.diff-row-add {
+    background: #f0fdf4 !important;
+    border-left: 3px solid #22c55e !important;
+}
+
+.diff-row-del {
+    background: #fef2f2 !important;
+    border-left: 3px solid #ef4444 !important;
+}
+
+.diff-row-mod {
+    background: #fffbeb !important;
+    border-left: 3px solid #f59e0b !important;
 }
 

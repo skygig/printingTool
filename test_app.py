@@ -1818,9 +1818,116 @@ class TestDocumentGeneratorApp(unittest.TestCase):
 
         print("  Outlook sync sender filtering and attachment rules verified successfully!")
 
+    def test_existing_po_diff_detection_and_api(self):
+        """Test detection of existing POs, diff older_version generation, and API responses."""
+        print("Testing existing PO diff detection and older_version API...")
+        from app import (
+            get_existing_po_record, load_local_pending_orders,
+            save_local_pending_orders, LOCAL_PENDING_FILE
+        )
+
+        # 1. Test get_existing_po_record with an existing PO in Excel (e.g. 111718 or 105983)
+        older = get_existing_po_record('111718')
+        if older:
+            self.assertEqual(older.get('customer_po'), '111718')
+            self.assertIn('Active Sheet', older.get('source', ''))
+            self.assertTrue(len(older.get('items', [])) > 0)
+
+        # 2. Test older_version priority when doc['previous_version'] exists
+        prev_doc = {
+            'customer': 'GE',
+            'customer_po': '42300999999',
+            'received_date': '01/01/2026',
+            'items': [{'line_num': '1', 'part_no': 'OLD-PART', 'qty': '5', 'desc': 'Old Part'}]
+        }
+        current_doc = {
+            'customer': 'GE',
+            'customer_po': '42300999999',
+            'received_date': '02/01/2026',
+            'items': [{'line_num': '1', 'part_no': 'OLD-PART', 'qty': '10', 'desc': 'Updated Part'}],
+            'previous_version': prev_doc,
+            'is_updated': True
+        }
+        from_doc = get_existing_po_record('42300999999', current_doc)
+        self.assertIsNotNone(from_doc)
+        self.assertEqual(from_doc['source'], 'Previous PO Document')
+        self.assertEqual(from_doc['items'][0]['qty'], '5')
+
+        # 3. Test API endpoint returns older_version and is_updated
+        test_local = {
+            'TEST_DIFF_PO_1': {
+                'customer': 'Jord',
+                'customer_po': 'TEST_DIFF_PO_1',
+                'status': 'pending',
+                'items': [{'line_num': '1', 'part_no': 'J-100', 'qty': '20', 'desc': 'New Jord Part'}],
+                'previous_version': {
+                    'customer': 'Jord',
+                    'customer_po': 'TEST_DIFF_PO_1',
+                    'items': [{'line_num': '1', 'part_no': 'J-100', 'qty': '10', 'desc': 'Original Jord Part'}]
+                },
+                'is_updated': True
+            }
+        }
+        save_local_pending_orders(test_local)
+        try:
+            # Login as admin to query API
+            self.app.post('/api/login', json={'username': 'admin', 'password': 'Adm12361$!'})
+            res = self.app.get('/api/pending-orders')
+            self.assertEqual(res.status_code, 200)
+            pending_list = res.get_json().get('pending_orders', [])
+            target = next((p for p in pending_list if p.get('customer_po') == 'TEST_DIFF_PO_1'), None)
+            self.assertIsNotNone(target)
+            self.assertTrue(target.get('is_updated'))
+            self.assertTrue(target.get('has_existing_record'))
+
+            # Detail route
+            detail_res = self.app.get('/api/pending-orders/TEST_DIFF_PO_1')
+            self.assertEqual(detail_res.status_code, 200)
+            data = detail_res.get_json()
+            self.assertTrue(data.get('is_updated'))
+            self.assertIsNotNone(data.get('older_version'))
+            self.assertEqual(data['older_version']['items'][0]['qty'], '10')
+            self.assertEqual(data['order']['items'][0]['qty'], '20')
+            self.assertTrue(data.get('has_difference'))
+            self.assertFalse(data.get('is_identical'))
+
+            # 4. Test Identical PO (Same values -> has_difference: False, is_identical: True)
+            test_identical = {
+                'TEST_IDENTICAL_PO_2': {
+                    'customer': 'GE',
+                    'customer_po': 'TEST_IDENTICAL_PO_2',
+                    'received_date': '05/10/2026',
+                    'status': 'pending',
+                    'items': [{'line_num': '1', 'part_no': 'SAME-PART', 'qty': '3', 'desc': 'Identical Valve'}],
+                    'previous_version': {
+                        'customer': 'GE',
+                        'customer_po': 'TEST_IDENTICAL_PO_2',
+                        'received_date': '05/10/2026',
+                        'items': [{'line_num': '1', 'part_no': 'SAME-PART', 'qty': '3', 'desc': 'Identical Valve'}]
+                    },
+                    'is_updated': True
+                }
+            }
+            save_local_pending_orders(test_identical)
+            id_res = self.app.get('/api/pending-orders/TEST_IDENTICAL_PO_2')
+            self.assertEqual(id_res.status_code, 200)
+            id_data = id_res.get_json()
+            self.assertFalse(id_data.get('has_difference'))
+            self.assertTrue(id_data.get('is_identical'))
+
+        finally:
+            if os.path.exists(LOCAL_PENDING_FILE):
+                try:
+                    os.remove(LOCAL_PENDING_FILE)
+                except Exception:
+                    pass
+
+        print("  Existing PO diff detection and older_version API verified successfully!")
+
 
 if __name__ == '__main__':
     unittest.main()
+
 
 
 

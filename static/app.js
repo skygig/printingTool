@@ -5494,6 +5494,7 @@ function copyCredText(text, btn) {
 // ==========================================================================
 let currentPendingOrders = [];
 let activeViewingPendingOrder = null;
+let activeViewingOlderVersion = null;
 
 function initPendingOrdersModule() {
     const toggleBtn = document.getElementById('pending-orders-toggle');
@@ -5530,6 +5531,44 @@ function initPendingOrdersModule() {
     const btnModalAccept = document.getElementById('btn-modal-accept');
     const btnModalDelete = document.getElementById('btn-modal-delete');
 
+    // View mode toggle listeners
+    const btnToggleDiff = document.getElementById('btn-toggle-diff-view');
+    const btnToggleSingle = document.getElementById('btn-toggle-single-view');
+    const diffView = document.getElementById('modal-diff-view');
+    const singleView = document.getElementById('modal-single-view');
+
+    if (btnToggleDiff && btnToggleSingle && diffView && singleView) {
+        btnToggleDiff.addEventListener('click', () => {
+            btnToggleDiff.style.background = '#ffffff';
+            btnToggleDiff.style.color = '#0f172a';
+            btnToggleDiff.style.fontWeight = '700';
+            btnToggleDiff.style.boxShadow = '0 1px 2px rgba(0,0,0,0.06)';
+
+            btnToggleSingle.style.background = 'transparent';
+            btnToggleSingle.style.color = '#64748b';
+            btnToggleSingle.style.fontWeight = '600';
+            btnToggleSingle.style.boxShadow = 'none';
+
+            diffView.classList.remove('hidden');
+            singleView.classList.add('hidden');
+        });
+
+        btnToggleSingle.addEventListener('click', () => {
+            btnToggleSingle.style.background = '#ffffff';
+            btnToggleSingle.style.color = '#0f172a';
+            btnToggleSingle.style.fontWeight = '700';
+            btnToggleSingle.style.boxShadow = '0 1px 2px rgba(0,0,0,0.06)';
+
+            btnToggleDiff.style.background = 'transparent';
+            btnToggleDiff.style.color = '#64748b';
+            btnToggleDiff.style.fontWeight = '600';
+            btnToggleDiff.style.boxShadow = 'none';
+
+            singleView.classList.remove('hidden');
+            diffView.classList.add('hidden');
+        });
+    }
+
     if (btnCloseModal && modal) {
         btnCloseModal.addEventListener('click', () => {
             modal.classList.add('hidden');
@@ -5552,7 +5591,8 @@ function initPendingOrdersModule() {
     if (btnModalAccept) {
         btnModalAccept.addEventListener('click', () => {
             if (activeViewingPendingOrder) {
-                handleAcceptPendingOrder(activeViewingPendingOrder.id || activeViewingPendingOrder._id || activeViewingPendingOrder.customer_po);
+                const isUpdated = activeViewingPendingOrder.is_updated === true || !!activeViewingOlderVersion;
+                handleAcceptPendingOrder(activeViewingPendingOrder.id || activeViewingPendingOrder._id || activeViewingPendingOrder.customer_po, isUpdated);
             }
         });
     }
@@ -5615,13 +5655,42 @@ function loadPendingOrders(showFeedback = false) {
                 const isGe = custName.includes('GE');
                 const custBadgeClass = isGe ? 'badge-customer-ge' : 'badge-customer-jord';
 
-                const isUpdated = order.is_updated === true;
-                const statusBadge = isUpdated
-                    ? `<span class="badge-status-updated">⚠️ Revision / Updated</span>`
-                    : `<span class="badge-status-new">New RFQ / PO</span>`;
+                const isExistingOrUpdated = (order.is_updated === true || order.has_existing_record === true);
+                const hasDiff = (order.has_difference !== false && order.is_identical !== true);
+
+                let statusBadge = '';
+                if (isExistingOrUpdated) {
+                    if (hasDiff) {
+                        statusBadge = `<span class="badge-status-updated">⚠️ Revision / Updated</span>`;
+                    } else {
+                        statusBadge = `<span class="badge-status-existing">⚠️ Existing</span>`;
+                    }
+                } else {
+                    statusBadge = `<span class="badge-status-new">New RFQ / PO</span>`;
+                }
 
                 const itemsCount = (order.items && Array.isArray(order.items)) ? order.items.length : 0;
                 const poId = order.id || order._id || order.customer_po;
+
+                let actionButtonsHtml = '';
+                if (isExistingOrUpdated && hasDiff) {
+                    actionButtonsHtml = `
+                        <button type="button" class="btn-action-diff" data-po="${escapeHtml(poId)}">🔍 Review Difference</button>
+                        <button type="button" class="btn-action-delete" data-po="${escapeHtml(poId)}" style="margin-left: 6px;">🗑️ Delete</button>
+                    `;
+                } else if (isExistingOrUpdated && !hasDiff) {
+                    actionButtonsHtml = `
+                        <button type="button" class="btn-action-view" data-po="${escapeHtml(poId)}">👁️ View Details</button>
+                        <button type="button" class="btn-action-accept" data-po="${escapeHtml(poId)}" style="margin-left: 6px;">✅ Accept</button>
+                        <button type="button" class="btn-action-delete" data-po="${escapeHtml(poId)}" style="margin-left: 6px;">🗑️ Delete</button>
+                    `;
+                } else {
+                    actionButtonsHtml = `
+                        <button type="button" class="btn-action-view" data-po="${escapeHtml(poId)}">👁️ View Details</button>
+                        <button type="button" class="btn-action-accept" data-po="${escapeHtml(poId)}" style="margin-left: 6px;">✅ Accept</button>
+                        <button type="button" class="btn-action-delete" data-po="${escapeHtml(poId)}" style="margin-left: 6px;">🗑️ Delete</button>
+                    `;
+                }
 
                 tr.innerHTML = `
                     <td><span class="${custBadgeClass}">${escapeHtml(order.customer || 'Unknown')}</span></td>
@@ -5631,22 +5700,24 @@ function loadPendingOrders(showFeedback = false) {
                     <td style="text-align: center;"><span style="font-weight: 600;">${itemsCount}</span> item${itemsCount === 1 ? '' : 's'}</td>
                     <td>${statusBadge}</td>
                     <td style="text-align: right; white-space: nowrap;">
-                        <button type="button" class="btn-action-view" data-po="${escapeHtml(poId)}">👁️ View Details</button>
-                        <button type="button" class="btn-action-accept" data-po="${escapeHtml(poId)}" style="margin-left: 6px;">✅ Accept</button>
-                        <button type="button" class="btn-action-delete" data-po="${escapeHtml(poId)}" style="margin-left: 6px;">🗑️ Delete</button>
+                        ${actionButtonsHtml}
                     </td>
                 `;
 
                 // Row action buttons
+                const btnDiff = tr.querySelector('.btn-action-diff');
                 const btnView = tr.querySelector('.btn-action-view');
                 const btnAccept = tr.querySelector('.btn-action-accept');
                 const btnDelete = tr.querySelector('.btn-action-delete');
 
+                if (btnDiff) {
+                    btnDiff.addEventListener('click', () => openPendingOrderDetailsModal(order, 'diff'));
+                }
                 if (btnView) {
-                    btnView.addEventListener('click', () => openPendingOrderDetailsModal(order));
+                    btnView.addEventListener('click', () => openPendingOrderDetailsModal(order, 'single'));
                 }
                 if (btnAccept) {
-                    btnAccept.addEventListener('click', () => handleAcceptPendingOrder(poId));
+                    btnAccept.addEventListener('click', () => handleAcceptPendingOrder(poId, isExistingOrUpdated));
                 }
                 if (btnDelete) {
                     btnDelete.addEventListener('click', () => handleDeletePendingOrder(poId));
@@ -5660,52 +5731,462 @@ function loadPendingOrders(showFeedback = false) {
         });
 }
 
-function openPendingOrderDetailsModal(order) {
+function formatDiffHtml(oldVal, newVal, isMultiline = false) {
+    const sOld = String(oldVal || '').trim();
+    const sNew = String(newVal || '').trim();
+    if (sOld === sNew) {
+        return sNew ? escapeHtml(sNew) : '-';
+    }
+    if (!sNew) {
+        return `<span style="color: #94a3b8; font-style: italic;">(Cleared)</span>`;
+    }
+    return `<span class="diff-val-added">${escapeHtml(sNew)}</span>`;
+}
+
+function computeItemsDiff(olderItems = [], newerItems = []) {
+    const diffRows = [];
+    const usedNewIndices = new Set();
+    const usedOldIndices = new Set();
+
+    const norm = s => String(s || '').trim().toLowerCase();
+
+    // Pass 1: Match by exact part_no if both non-empty
+    olderItems.forEach((oldIt, oldIdx) => {
+        const oldPart = norm(oldIt.part_no || oldIt.item_code);
+        if (!oldPart) return;
+        const newIdx = newerItems.findIndex((newIt, idx) => {
+            if (usedNewIndices.has(idx)) return false;
+            return norm(newIt.part_no || newIt.item_code) === oldPart;
+        });
+        if (newIdx !== -1) {
+            usedOldIndices.add(oldIdx);
+            usedNewIndices.add(newIdx);
+            diffRows.push({
+                oldItem: oldIt,
+                newItem: newerItems[newIdx],
+                matchType: 'part_no'
+            });
+        }
+    });
+
+    // Pass 2: Match remaining by line_num
+    olderItems.forEach((oldIt, oldIdx) => {
+        if (usedOldIndices.has(oldIdx)) return;
+        const oldLine = norm(oldIt.line_num);
+        if (!oldLine) return;
+        const newIdx = newerItems.findIndex((newIt, idx) => {
+            if (usedNewIndices.has(idx)) return false;
+            const newLine = norm(newIt.line_num);
+            return newLine && (newLine === oldLine || (parseInt(newLine, 10) === parseInt(oldLine, 10) && !isNaN(parseInt(newLine, 10))));
+        });
+        if (newIdx !== -1) {
+            usedOldIndices.add(oldIdx);
+            usedNewIndices.add(newIdx);
+            diffRows.push({
+                oldItem: oldIt,
+                newItem: newerItems[newIdx],
+                matchType: 'line_num'
+            });
+        }
+    });
+
+    // Pass 3: Remaining old items are REMOVED
+    olderItems.forEach((oldIt, oldIdx) => {
+        if (!usedOldIndices.has(oldIdx)) {
+            diffRows.push({
+                oldItem: oldIt,
+                newItem: null,
+                status: 'removed'
+            });
+        }
+    });
+
+    // Pass 4: Remaining new items are ADDED
+    newerItems.forEach((newIt, newIdx) => {
+        if (!usedNewIndices.has(newIdx)) {
+            diffRows.push({
+                oldItem: null,
+                newItem: newIt,
+                status: 'added'
+            });
+        }
+    });
+
+    // Classify matched items as 'same' or 'modified'
+    diffRows.forEach(row => {
+        if (row.status) return; // already marked 'added' or 'removed'
+        const o = row.oldItem;
+        const n = row.newItem;
+        const oQty = String(o.qty || o.quantity || o.customer_qty || '1').trim();
+        const nQty = String(n.qty || n.quantity || n.customer_qty || '1').trim();
+        const oDesc = norm(o.desc || o.description || o.customer_description);
+        const nDesc = norm(n.desc || n.description || n.customer_description);
+        const oPart = norm(o.part_no || o.item_code);
+        const nPart = norm(n.part_no || n.item_code);
+
+        if (oQty !== nQty || oDesc !== nDesc || oPart !== nPart) {
+            row.status = 'modified';
+            row.qtyChanged = (oQty !== nQty);
+            row.descChanged = (oDesc !== nDesc);
+            row.partChanged = (oPart !== nPart);
+        } else {
+            row.status = 'same';
+        }
+    });
+
+    return diffRows;
+}
+
+function checkPoHasDifferences(older, newer) {
+    if (!older || !newer) return false;
+
+    const norm = s => String(s || '').replace(/\r\n/g, '\n').replace(/\s+/g, ' ').trim().toLowerCase();
+
+    // Check key fields
+    if (norm(older.customer) !== norm(newer.customer)) return true;
+    if (norm(older.customer_po) !== norm(newer.customer_po)) return true;
+
+    const oDate = norm(older.received_date || older.outbound_date);
+    const nDate = norm(newer.received_date || newer.outbound_date);
+    if (oDate && nDate && oDate !== nDate) return true;
+
+    const oNeed = norm(older.need_by_date);
+    const nNeed = norm(newer.need_by_date);
+    if (oNeed && nNeed && oNeed !== nNeed) return true;
+
+    const oContact = norm(older.customer_contact);
+    const nContact = norm(newer.customer_contact);
+    if (oContact && nContact && oContact !== nContact) return true;
+
+    const oShip = norm(older.ship_to);
+    const nShip = norm(newer.ship_to);
+    if (oShip && nShip && oShip !== nShip) return true;
+
+    const oNotes = norm(older.notes);
+    const nNotes = norm(newer.notes || newer.outbound_notes);
+    if (oNotes && nNotes && oNotes !== nNotes) return true;
+
+    const olderItems = older.items || [];
+    const newerItems = newer.items || [];
+    if (olderItems.length !== newerItems.length) return true;
+
+    const diffRows = computeItemsDiff(olderItems, newerItems);
+    const hasItemDiff = diffRows.some(r => r.status === 'added' || r.status === 'removed' || r.status === 'modified');
+    if (hasItemDiff) return true;
+
+    return false;
+}
+
+function openPendingOrderDetailsModal(order, requestedMode = 'auto') {
     activeViewingPendingOrder = order;
+    activeViewingOlderVersion = null;
+
     const modal = document.getElementById('pending-details-modal');
     if (!modal) return;
 
     const poId = order.id || order._id || order.customer_po;
     document.getElementById('modal-po-title').textContent = `Purchase Order #${order.customer_po || ''}`;
-    document.getElementById('modal-po-subtitle').textContent = `Customer: ${order.customer || ''} • Status: ${order.is_updated ? 'Updated / Revision' : 'Pending Approval'}`;
 
-    document.getElementById('modal-customer').textContent = order.customer || '-';
-    document.getElementById('modal-customer-po').textContent = order.customer_po || '-';
-    document.getElementById('modal-received-date').textContent = order.received_date || order.outbound_date || '-';
-    document.getElementById('modal-need-by-date').textContent = order.need_by_date || '-';
-    document.getElementById('modal-contact').textContent = order.customer_contact || '-';
-    document.getElementById('modal-ship-to').textContent = order.ship_to || '-';
-    document.getElementById('modal-notes').textContent = order.notes || order.outbound_notes || '-';
+    const diffBanner = document.getElementById('modal-diff-banner');
+    const viewToggle = document.getElementById('modal-view-mode-toggle');
+    const diffView = document.getElementById('modal-diff-view');
+    const singleView = document.getElementById('modal-single-view');
+    const btnToggleDiff = document.getElementById('btn-toggle-diff-view');
+    const btnToggleSingle = document.getElementById('btn-toggle-single-view');
+    const btnModalAccept = document.getElementById('btn-modal-accept');
 
-    const pdfLink = document.getElementById('modal-pdf-link');
-    const pdfFilename = document.getElementById('modal-pdf-filename');
-    if (pdfLink) {
-        pdfLink.href = `/api/pending-orders/${encodeURIComponent(poId)}/pdf`;
-        if (pdfFilename) pdfFilename.textContent = order.pdf_filename || 'View Attached PDF';
-    }
-
-    const items = order.items || [];
-    document.getElementById('modal-items-count').textContent = items.length;
-    const itemsTbody = document.getElementById('modal-items-tbody');
-    if (itemsTbody) {
-        itemsTbody.innerHTML = '';
-        if (items.length === 0) {
-            itemsTbody.innerHTML = `<tr><td colspan="6" style="text-align: center; color: #94a3b8; padding: 14px;">No line items extracted.</td></tr>`;
+    function setViewMode(mode) {
+        if (mode === 'diff') {
+            if (btnToggleDiff) {
+                btnToggleDiff.style.background = '#ffffff';
+                btnToggleDiff.style.color = '#0f172a';
+                btnToggleDiff.style.fontWeight = '700';
+                btnToggleDiff.style.boxShadow = '0 1px 2px rgba(0,0,0,0.06)';
+            }
+            if (btnToggleSingle) {
+                btnToggleSingle.style.background = 'transparent';
+                btnToggleSingle.style.color = '#64748b';
+                btnToggleSingle.style.fontWeight = '600';
+                btnToggleSingle.style.boxShadow = 'none';
+            }
+            if (diffView) diffView.classList.remove('hidden');
+            if (singleView) singleView.classList.add('hidden');
         } else {
-            items.forEach((it, idx) => {
-                const tr = document.createElement('tr');
-                tr.innerHTML = `
-                    <td style="text-align: center; font-weight: 600;">${escapeHtml(it.line_num || idx + 1)}</td>
-                    <td style="font-weight: 600;">${escapeHtml(it.part_no || '-')}</td>
-                    <td>${escapeHtml(it.desc || it.customer_description || '-')}</td>
-                    <td style="text-align: center; font-weight: 700; color: #0284c7;">${escapeHtml(it.qty || '1')}</td>
-                    <td>${escapeHtml(it.rms_need_by_date || it.need_by_date || '-')}</td>
-                    <td style="color: #64748b;">${escapeHtml(it.notes || '-')}</td>
-                `;
-                itemsTbody.appendChild(tr);
-            });
+            if (btnToggleSingle) {
+                btnToggleSingle.style.background = '#ffffff';
+                btnToggleSingle.style.color = '#0f172a';
+                btnToggleSingle.style.fontWeight = '700';
+                btnToggleSingle.style.boxShadow = '0 1px 2px rgba(0,0,0,0.06)';
+            }
+            if (btnToggleDiff) {
+                btnToggleDiff.style.background = 'transparent';
+                btnToggleDiff.style.color = '#64748b';
+                btnToggleDiff.style.fontWeight = '600';
+                btnToggleDiff.style.boxShadow = 'none';
+            }
+            if (singleView) singleView.classList.remove('hidden');
+            if (diffView) diffView.classList.add('hidden');
         }
     }
+
+    // Populate Standard Single View fields
+    function populateSingleView(currOrder) {
+        document.getElementById('modal-customer').textContent = currOrder.customer || '-';
+        document.getElementById('modal-customer-po').textContent = currOrder.customer_po || '-';
+        document.getElementById('modal-received-date').textContent = currOrder.received_date || currOrder.outbound_date || '-';
+        document.getElementById('modal-need-by-date').textContent = currOrder.need_by_date || '-';
+        document.getElementById('modal-contact').textContent = currOrder.customer_contact || '-';
+        document.getElementById('modal-ship-to').textContent = currOrder.ship_to || '-';
+        document.getElementById('modal-notes').textContent = currOrder.notes || currOrder.outbound_notes || '-';
+
+        const pdfLink = document.getElementById('modal-pdf-link');
+        const pdfFilename = document.getElementById('modal-pdf-filename');
+        if (pdfLink) {
+            pdfLink.href = `/api/pending-orders/${encodeURIComponent(poId)}/pdf`;
+            if (pdfFilename) pdfFilename.textContent = currOrder.pdf_filename || 'View Attached PDF';
+        }
+
+        const items = currOrder.items || [];
+        document.getElementById('modal-items-count').textContent = items.length;
+        const itemsTbody = document.getElementById('modal-items-tbody');
+        if (itemsTbody) {
+            itemsTbody.innerHTML = '';
+            if (items.length === 0) {
+                itemsTbody.innerHTML = `<tr><td colspan="6" style="text-align: center; color: #94a3b8; padding: 14px;">No line items extracted.</td></tr>`;
+            } else {
+                items.forEach((it, idx) => {
+                    const tr = document.createElement('tr');
+                    tr.innerHTML = `
+                        <td style="text-align: center; font-weight: 600;">${escapeHtml(it.line_num || idx + 1)}</td>
+                        <td style="font-weight: 600;">${escapeHtml(it.part_no || '-')}</td>
+                        <td>${escapeHtml(it.desc || it.customer_description || '-')}</td>
+                        <td style="text-align: center; font-weight: 700; color: #0284c7;">${escapeHtml(it.qty || '1')}</td>
+                        <td>${escapeHtml(it.rms_need_by_date || it.need_by_date || '-')}</td>
+                        <td style="color: #64748b;">${escapeHtml(it.notes || '-')}</td>
+                    `;
+                    itemsTbody.appendChild(tr);
+                });
+            }
+        }
+    }
+
+    // Populate Side-by-Side Diff View
+    function populateDiffView(currOrder, olderOrder) {
+        // Source labels
+        const oldSrcEl = document.getElementById('diff-older-source');
+        if (oldSrcEl) oldSrcEl.textContent = olderOrder.source ? `(${olderOrder.source})` : '(Current in System)';
+
+        const newSrcEl = document.getElementById('diff-newer-source');
+        if (newSrcEl) newSrcEl.textContent = '(Latest Updated PO)';
+
+        // Left Panel (Older Version)
+        document.getElementById('diff-old-customer').textContent = olderOrder.customer || '-';
+        document.getElementById('diff-old-customer-po').textContent = olderOrder.customer_po || '-';
+        document.getElementById('diff-old-received-date').textContent = olderOrder.received_date || olderOrder.outbound_date || '-';
+        document.getElementById('diff-old-need-by-date').textContent = olderOrder.need_by_date || '-';
+        document.getElementById('diff-old-contact').textContent = olderOrder.customer_contact || '-';
+        document.getElementById('diff-old-ship-to').textContent = olderOrder.ship_to || '-';
+        document.getElementById('diff-old-notes').textContent = olderOrder.notes || '-';
+
+        // Right Panel (Newer Version: shows new values directly in green if changed, no red cutouts)
+        const oldRecDate = olderOrder.received_date || olderOrder.outbound_date;
+        const newRecDate = currOrder.received_date || currOrder.outbound_date;
+
+        document.getElementById('diff-new-customer').innerHTML = formatDiffHtml(olderOrder.customer, currOrder.customer);
+        document.getElementById('diff-new-customer-po').innerHTML = formatDiffHtml(olderOrder.customer_po, currOrder.customer_po);
+        document.getElementById('diff-new-received-date').innerHTML = formatDiffHtml(oldRecDate, newRecDate);
+        document.getElementById('diff-new-need-by-date').innerHTML = formatDiffHtml(olderOrder.need_by_date, currOrder.need_by_date);
+        document.getElementById('diff-new-contact').innerHTML = formatDiffHtml(olderOrder.customer_contact, currOrder.customer_contact);
+        document.getElementById('diff-new-ship-to').innerHTML = formatDiffHtml(olderOrder.ship_to, currOrder.ship_to, true);
+        document.getElementById('diff-new-notes').innerHTML = formatDiffHtml(olderOrder.notes, currOrder.notes || currOrder.outbound_notes);
+
+        // Line Items Diff
+        const olderItems = olderOrder.items || [];
+        const newerItems = currOrder.items || [];
+
+        document.getElementById('diff-older-items-count').textContent = olderItems.length;
+        document.getElementById('diff-newer-items-count').textContent = newerItems.length;
+
+        const diffItemsTbody = document.getElementById('diff-items-tbody');
+        if (diffItemsTbody) {
+            diffItemsTbody.innerHTML = '';
+            const diffRows = computeItemsDiff(olderItems, newerItems);
+
+            if (diffRows.length === 0) {
+                diffItemsTbody.innerHTML = `<tr><td colspan="8" style="text-align: center; color: #94a3b8; padding: 14px;">No line items to compare.</td></tr>`;
+            } else {
+                diffRows.forEach(row => {
+                    const tr = document.createElement('tr');
+                    const o = row.oldItem;
+                    const n = row.newItem;
+
+                    if (row.status === 'added') {
+                        tr.className = 'diff-row-add';
+                        const nQty = escapeHtml(n.qty || '1');
+                        tr.innerHTML = `
+                            <td style="text-align: center; color: #94a3b8;">-</td>
+                            <td style="color: #94a3b8; font-style: italic;">(None)</td>
+                            <td style="color: #94a3b8; font-style: italic;">(None)</td>
+                            <td style="text-align: center; color: #94a3b8; border-right: 2px solid #cbd5e1;">-</td>
+                            <td style="text-align: center; font-weight: 700; color: #166534;">${escapeHtml(n.line_num || '+')}</td>
+                            <td style="font-weight: 700; color: #166534;"><span class="diff-val-added">${escapeHtml(n.part_no || '-')}</span></td>
+                            <td><span class="diff-val-added">${escapeHtml(n.desc || n.customer_description || '-')}</span></td>
+                            <td style="text-align: center; white-space: nowrap;"><span class="diff-val-added">${nQty}</span> <span class="diff-tag-added">+ ADDED</span></td>
+                        `;
+                    } else if (row.status === 'removed') {
+                        tr.className = 'diff-row-del';
+                        const oQty = escapeHtml(o.qty || '1');
+                        tr.innerHTML = `
+                            <td style="text-align: center; font-weight: 600;">${escapeHtml(o.line_num || '-')}</td>
+                            <td style="font-weight: 600;">${escapeHtml(o.part_no || '-')}</td>
+                            <td>${escapeHtml(o.desc || o.customer_description || '-')}</td>
+                            <td style="text-align: center; font-weight: 600; border-right: 2px solid #cbd5e1;">${oQty}</td>
+                            <td style="text-align: center; color: #94a3b8;">-</td>
+                            <td style="color: #94a3b8; font-style: italic;">(None)</td>
+                            <td style="color: #94a3b8; font-style: italic;">(None)</td>
+                            <td style="text-align: center; color: #94a3b8;">-</td>
+                        `;
+                    } else if (row.status === 'modified') {
+                        tr.className = 'diff-row-mod';
+                        const nQty = escapeHtml(n.qty || '1');
+
+                        let partHtml = escapeHtml(n.part_no || '-');
+                        if (row.partChanged) {
+                            partHtml = `<span class="diff-val-added">${escapeHtml(n.part_no || '-')}</span>`;
+                        }
+
+                        let descHtml = escapeHtml(n.desc || n.customer_description || '-');
+                        if (row.descChanged) {
+                            descHtml = `<span class="diff-val-added">${escapeHtml(n.desc || n.customer_description || '-')}</span>`;
+                        }
+
+                        let qtyHtml = nQty;
+                        if (row.qtyChanged) {
+                            qtyHtml = `<span class="diff-val-added">${nQty}</span> <span class="diff-tag-modified">● Modified</span>`;
+                        } else {
+                            qtyHtml = `${nQty} <span class="diff-tag-modified">● Modified</span>`;
+                        }
+
+                        tr.innerHTML = `
+                            <td style="text-align: center; font-weight: 600;">${escapeHtml(o.line_num || '-')}</td>
+                            <td style="font-weight: 600;">${escapeHtml(o.part_no || '-')}</td>
+                            <td>${escapeHtml(o.desc || o.customer_description || '-')}</td>
+                            <td style="text-align: center; font-weight: 600; border-right: 2px solid #cbd5e1;">${escapeHtml(o.qty || '1')}</td>
+                            <td style="text-align: center; font-weight: 600;">${escapeHtml(n.line_num || '-')}</td>
+                            <td style="font-weight: 600;">${partHtml}</td>
+                            <td>${descHtml}</td>
+                            <td style="text-align: center; white-space: nowrap;">${qtyHtml}</td>
+                        `;
+                    } else {
+                        // Unchanged row
+                        const qty = escapeHtml(n.qty || '1');
+                        tr.innerHTML = `
+                            <td style="text-align: center; color: #64748b;">${escapeHtml(o.line_num || '-')}</td>
+                            <td style="font-weight: 600;">${escapeHtml(o.part_no || '-')}</td>
+                            <td>${escapeHtml(o.desc || o.customer_description || '-')}</td>
+                            <td style="text-align: center; font-weight: 600; border-right: 2px solid #cbd5e1;">${qty}</td>
+                            <td style="text-align: center; color: #64748b;">${escapeHtml(n.line_num || '-')}</td>
+                            <td style="font-weight: 600;">${escapeHtml(n.part_no || '-')}</td>
+                            <td>${escapeHtml(n.desc || n.customer_description || '-')}</td>
+                            <td style="text-align: center; font-weight: 600; color: #0284c7;">${qty}</td>
+                        `;
+                    }
+
+                    diffItemsTbody.appendChild(tr);
+                });
+            }
+        }
+    }
+
+    // Default fast population from passed order
+    populateSingleView(order);
+
+    // Fetch full order and older_version from backend
+    fetch(`/api/pending-orders/${encodeURIComponent(poId)}`)
+        .then(res => res.ok ? res.json() : { success: false, order: order })
+        .then(data => {
+            const currOrder = data.order || order;
+            activeViewingPendingOrder = currOrder;
+            activeViewingOlderVersion = data.older_version || null;
+
+            const hasOlder = !!activeViewingOlderVersion;
+            const hasDiff = hasOlder && (
+                (data.has_difference !== undefined && data.has_difference !== null)
+                    ? data.has_difference
+                    : checkPoHasDifferences(activeViewingOlderVersion, currOrder)
+            );
+            const isIdentical = hasOlder && !hasDiff;
+            const isUpdated = hasOlder || !!data.is_updated || !!currOrder.is_updated || !!currOrder.has_existing_record;
+
+            if (isIdentical) {
+                document.getElementById('modal-po-subtitle').textContent = `Customer: ${currOrder.customer || ''} • Status: Same PO exists with the same values`;
+            } else if (hasDiff) {
+                document.getElementById('modal-po-subtitle').textContent = `Customer: ${currOrder.customer || ''} • Status: Existing PO in System (Revision)`;
+            } else {
+                document.getElementById('modal-po-subtitle').textContent = `Customer: ${currOrder.customer || ''} • Status: Pending Approval (New PO)`;
+            }
+
+            populateSingleView(currOrder);
+
+            if (hasOlder) {
+                if (diffBanner) diffBanner.classList.remove('hidden');
+                if (viewToggle) viewToggle.classList.remove('hidden');
+                if (btnModalAccept) btnModalAccept.textContent = '💾 Accept & Update in Sheet';
+
+                const bannerTitle = document.getElementById('modal-diff-banner-title');
+                const bannerDesc = document.getElementById('modal-diff-banner-desc');
+                const bannerBadge = document.getElementById('modal-diff-banner-badge');
+
+                if (isIdentical) {
+                    if (bannerTitle) bannerTitle.textContent = 'Existing PO in System — Same Values';
+                    if (bannerDesc) bannerDesc.textContent = 'Same PO exists with the same values. No differences detected between the existing record and incoming PO.';
+                    if (bannerBadge) {
+                        bannerBadge.textContent = '⚠️ Existing';
+                        bannerBadge.style.background = '#fef9c3';
+                        bannerBadge.style.color = '#854d0e';
+                        bannerBadge.style.border = '1px solid #fef08a';
+                    }
+                } else {
+                    if (bannerTitle) bannerTitle.textContent = 'Existing PO Detected in System — PO Revision Comparison';
+                    if (bannerDesc) bannerDesc.textContent = 'Comparing older version (left) with the latest incoming updated PO (right). Added values are shown in light green and removed values in light red.';
+                    if (bannerBadge) {
+                        bannerBadge.textContent = '⚠️ Revision / Updated';
+                        bannerBadge.style.background = '#fef3c7';
+                        bannerBadge.style.color = '#b45309';
+                        bannerBadge.style.border = '1px solid #fcd34d';
+                    }
+                }
+
+                populateDiffView(currOrder, activeViewingOlderVersion);
+
+                // If identical, show standard view by default unless diff was explicitly requested
+                if (isIdentical) {
+                    if (requestedMode === 'diff') {
+                        setViewMode('diff');
+                    } else {
+                        setViewMode('single');
+                    }
+                } else {
+                    // There are differences: show diff view by default unless single was explicitly requested
+                    if (requestedMode === 'single') {
+                        setViewMode('single');
+                    } else {
+                        setViewMode('diff');
+                    }
+                }
+            } else {
+                if (diffBanner) diffBanner.classList.add('hidden');
+                if (viewToggle) viewToggle.classList.add('hidden');
+                if (btnModalAccept) btnModalAccept.textContent = '💾 Accept & Add to Sheet';
+                setViewMode('single');
+            }
+        })
+        .catch(err => {
+            console.error("Error fetching pending order detail:", err);
+            populateSingleView(order);
+            setViewMode('single');
+            if (btnModalAccept) btnModalAccept.textContent = '💾 Accept & Add to Sheet';
+        });
 
     modal.classList.remove('hidden');
 }
@@ -5751,10 +6232,14 @@ function populateFormFromPendingOrder(order) {
     if (formCard) formCard.scrollIntoView({ behavior: 'smooth' });
 }
 
-function handleAcceptPendingOrder(poId) {
+function handleAcceptPendingOrder(poId, isUpdated = false) {
     if (!poId) return;
 
-    if (!confirm(`Are you sure you want to ACCEPT PO #${poId} and add it as a record in the Excel sheet?`)) {
+    const promptMessage = isUpdated
+        ? `Are you sure you want to ACCEPT and UPDATE PO #${poId} in the Excel sheet? This will apply the latest revision changes.`
+        : `Are you sure you want to ACCEPT PO #${poId} and add it as a record in the Excel sheet?`;
+
+    if (!confirm(promptMessage)) {
         return;
     }
 
@@ -5771,7 +6256,7 @@ function handleAcceptPendingOrder(poId) {
         return res.json();
     })
     .then(data => {
-        showToast("Success", data.message || `PO #${poId} accepted and added to Excel!`, null, false);
+        showToast("Success", data.message || `PO #${poId} accepted and written to Excel!`, null, false);
         const modal = document.getElementById('pending-details-modal');
         if (modal) modal.classList.add('hidden');
         loadDatabase();
@@ -5811,5 +6296,6 @@ function handleDeletePendingOrder(poId) {
         showToast("Delete Failed", err.message, null, true);
     });
 }
+
 
 

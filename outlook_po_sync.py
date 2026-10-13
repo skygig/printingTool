@@ -315,8 +315,40 @@ def process_po_pdf(pdf_path, email_metadata=None, base_storage_dir=None, db=None
     except Exception as e:
         print(f"[ERROR] Failed copying PDF to target directory: {e}")
 
-    # Check existing status from local file or MongoDB
-    is_update = already_on_disk
+    # Check existing status and previous version from MongoDB or local file
+    previous_version = None
+    existing_record = None
+    if db is None:
+        db = get_mongo_db()
+    if db is not None:
+        try:
+            existing_record = db['pending_orders'].find_one({'$or': [{'_id': po_num}, {'customer_po': po_num}]})
+        except Exception:
+            pass
+    if not existing_record and os.path.exists(LOCAL_PENDING_FILE):
+        try:
+            with open(LOCAL_PENDING_FILE, 'r', encoding='utf-8') as f:
+                loc_map = json.load(f)
+                existing_record = loc_map.get(po_num)
+        except Exception:
+            pass
+
+    if existing_record:
+        previous_version = {
+            'customer': existing_record.get('customer'),
+            'customer_po': existing_record.get('customer_po'),
+            'received_date': existing_record.get('received_date'),
+            'need_by_date': existing_record.get('need_by_date'),
+            'customer_contact': existing_record.get('customer_contact'),
+            'ship_to': existing_record.get('ship_to'),
+            'notes': existing_record.get('notes'),
+            'items': existing_record.get('items', []),
+            'pdf_filename': existing_record.get('pdf_filename'),
+            'pdf_path': existing_record.get('pdf_path'),
+            'updated_at': str(existing_record.get('updated_at') or '')
+        }
+
+    is_update = already_on_disk or (existing_record is not None)
     now = datetime.now(timezone.utc)
 
     record = {
@@ -325,6 +357,7 @@ def process_po_pdf(pdf_path, email_metadata=None, base_storage_dir=None, db=None
         'customer_po': po_num,
         'status': 'pending',
         'is_updated': is_update,
+        'previous_version': previous_version,
         'received_date': data.get('received_date') or datetime.now().strftime('%m/%d/%Y'),
         'need_by_date': data.get('need_by_date') or '',
         'customer_contact': data.get('customer_contact') or '',

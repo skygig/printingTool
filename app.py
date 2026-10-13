@@ -1619,6 +1619,144 @@ def save_local_pending_orders(data):
         return False
 
 
+def get_existing_po_record(po_id, doc=None):
+    """
+    Retrieves the older/existing version of a purchase order:
+    1. From doc['previous_version'] if present (saved during sync when a revised PO arrived)
+    2. From matching records in the loaded Excel database
+    Returns a normalized dictionary of the older PO version or None.
+    """
+    if doc and doc.get('previous_version') and isinstance(doc['previous_version'], dict):
+        prev = dict(doc['previous_version'])
+        prev['source'] = 'Previous PO Document'
+        return prev
+
+    clean_po = str(po_id or '').strip().lower()
+    if not clean_po:
+        return None
+
+    try:
+        records = load_current_database()
+        matching_rows = [r for r in records if str(r.get('customer_po') or '').strip().lower() == clean_po]
+
+        if matching_rows:
+            items = []
+            for idx, r in enumerate(matching_rows):
+                part_no = str(r.get('part_no') or r.get('part_received') or '').strip()
+                desc = str(r.get('customer_description') or r.get('part_received') or '').strip()
+                qty = str(r.get('customer_qty') or r.get('rms_qty') or '1').strip()
+                need_by = str(r.get('customer_promise_date') or r.get('promise_date') or '').strip()
+                line_num = str(r.get('line_num') or r.get('rms_line_num') or (idx + 1)).strip()
+                notes = str(r.get('receiving_notes') or r.get('inbound_notes') or r.get('outbound_notes') or '').strip()
+
+                items.append({
+                    'line_num': line_num,
+                    'part_no': part_no,
+                    'desc': desc,
+                    'qty': qty,
+                    'rms_need_by_date': need_by,
+                    'need_by_date': need_by,
+                    'notes': notes,
+                    'vendor': r.get('vendor', ''),
+                    'manufacturer': r.get('manufacturer', '')
+                })
+
+            r0 = matching_rows[0]
+            sheet_label = CURRENT_SHEET or 'Main'
+            return {
+                'customer': r0.get('customer') or '',
+                'customer_po': po_id,
+                'received_date': r0.get('outbound_date') or r0.get('received_date') or '',
+                'need_by_date': r0.get('customer_promise_date') or r0.get('promise_date') or '',
+                'customer_contact': r0.get('customer_contact') or '',
+                'ship_to': r0.get('ship_to') or '',
+                'notes': r0.get('outbound_notes') or '',
+                'items': items,
+                'source': f'Active Sheet ({sheet_label})'
+            }
+    except Exception as e:
+        print(f"[WARNING] Error fetching existing PO records from Excel: {e}")
+
+    return None
+
+
+def check_po_has_differences(older, newer):
+    """
+    Checks if there are any differences between older PO record and incoming newer PO record.
+    Returns (has_diff: bool, diff_reasons: list).
+    """
+    if not older or not newer:
+        return False, []
+
+    diffs = []
+
+    def clean_str(v):
+        if v is None:
+            return ''
+        import re
+        s = str(v).replace('\r\n', '\n').strip()
+        s = re.sub(r'[ \t]+', ' ', s)
+        return s.lower()
+
+    # Compare key headers
+    headers_to_check = [
+        'customer',
+        'customer_po',
+        'customer_contact',
+        'need_by_date',
+        'ship_to',
+    ]
+
+    old_date = clean_str(older.get('received_date') or older.get('outbound_date'))
+    new_date = clean_str(newer.get('received_date') or newer.get('outbound_date'))
+    if old_date and new_date and old_date != new_date:
+        diffs.append('received_date')
+
+    for k in headers_to_check:
+        v_old = clean_str(older.get(k))
+        v_new = clean_str(newer.get(k))
+        if v_old and v_new and v_old != v_new:
+            diffs.append(k)
+
+    v_old_notes = clean_str(older.get('notes'))
+    v_new_notes = clean_str(newer.get('notes') or newer.get('outbound_notes'))
+    if v_old_notes and v_new_notes and v_old_notes != v_new_notes:
+        diffs.append('notes')
+
+    # Compare items
+    old_items = older.get('items') or []
+    new_items = newer.get('items') or []
+
+    if len(old_items) != len(new_items):
+        diffs.append('items_count')
+    else:
+        matched_old = set()
+        for n_idx, n in enumerate(new_items):
+            n_part = clean_str(n.get('part_no') or n.get('item_code') or n.get('desc'))
+            n_qty = clean_str(n.get('qty') or n.get('quantity') or n.get('customer_qty') or '1')
+            n_desc = clean_str(n.get('desc') or n.get('customer_description'))
+
+            found_match = False
+            for o_idx, o in enumerate(old_items):
+                if o_idx in matched_old:
+                    continue
+                o_part = clean_str(o.get('part_no') or o.get('item_code') or o.get('desc'))
+                o_qty = clean_str(o.get('qty') or o.get('quantity') or o.get('customer_qty') or '1')
+                o_desc = clean_str(o.get('desc') or o.get('customer_description'))
+
+                part_match = (n_part and o_part and n_part == o_part)
+                desc_match = (n_desc and o_desc and n_desc == o_desc)
+                if part_match or desc_match or (len(new_items) == 1 and len(old_items) == 1):
+                    if n_qty == o_qty:
+                        matched_old.add(o_idx)
+                        found_match = True
+                        break
+            if not found_match:
+                diffs.append(f'item_{n_idx}')
+
+    return len(diffs) > 0, diffs
+
+
 @app.route('/api/pending-orders', methods=['GET'])
 def get_pending_orders():
     if not app.testing and session.get('role') != 'admin':
@@ -1649,6 +1787,26 @@ def get_pending_orders():
                     doc['created_at'] = doc['created_at'].isoformat()
                 if 'updated_at' in doc and isinstance(doc['updated_at'], datetime):
                     doc['updated_at'] = doc['updated_at'].isoformat()
+
+                po_num = str(doc.get('customer_po') or doc.get('_id') or '')
+                has_existing = bool(doc.get('previous_version')) or bool(doc.get('is_updated'))
+                older = None
+                if not has_existing:
+                    older = get_existing_po_record(po_num, doc)
+                    if older:
+                        has_existing = True
+                        doc['is_updated'] = True
+                else:
+                    older = get_existing_po_record(po_num, doc)
+
+                has_diff = True
+                if has_existing and older:
+                    has_diff, _ = check_po_has_differences(older, doc)
+
+                doc['has_existing_record'] = has_existing
+                doc['has_difference'] = has_diff
+                doc['is_identical'] = (has_existing and not has_diff)
+
                 orders.append(doc)
                 seen_ids.add(str(doc.get('_id')))
                 if doc.get('customer_po'):
@@ -1666,6 +1824,24 @@ def get_pending_orders():
             cust_po = str(doc.get('customer_po') or po_id)
             if doc_id not in seen_ids and cust_po not in seen_ids:
                 doc['id'] = doc_id
+                has_existing = bool(doc.get('previous_version')) or bool(doc.get('is_updated'))
+                older = None
+                if not has_existing:
+                    older = get_existing_po_record(cust_po, doc)
+                    if older:
+                        has_existing = True
+                        doc['is_updated'] = True
+                else:
+                    older = get_existing_po_record(cust_po, doc)
+
+                has_diff = True
+                if has_existing and older:
+                    has_diff, _ = check_po_has_differences(older, doc)
+
+                doc['has_existing_record'] = has_existing
+                doc['has_difference'] = has_diff
+                doc['is_identical'] = (has_existing and not has_diff)
+
                 orders.append(doc)
                 seen_ids.add(doc_id)
                 seen_ids.add(cust_po)
@@ -1704,7 +1880,27 @@ def get_pending_order_detail(po_id):
         doc['created_at'] = doc['created_at'].isoformat()
     if 'updated_at' in doc and isinstance(doc['updated_at'], datetime):
         doc['updated_at'] = doc['updated_at'].isoformat()
-    return jsonify({'success': True, 'order': doc})
+
+    older_version = get_existing_po_record(po_id, doc)
+    is_updated = bool(doc.get('is_updated')) or (older_version is not None)
+    has_diff = True
+    if older_version:
+        has_diff, _ = check_po_has_differences(older_version, doc)
+
+    doc['is_updated'] = is_updated
+    doc['has_existing_record'] = (older_version is not None)
+    doc['has_difference'] = has_diff
+    doc['is_identical'] = (older_version is not None and not has_diff)
+
+    return jsonify({
+        'success': True,
+        'order': doc,
+        'is_updated': is_updated,
+        'older_version': older_version,
+        'has_difference': has_diff,
+        'is_identical': (older_version is not None and not has_diff)
+    })
+
 
 
 @app.route('/api/pending-orders/<po_id>/accept', methods=['POST'])
