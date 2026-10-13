@@ -1627,12 +1627,23 @@ def get_pending_orders():
     orders = []
     seen_ids = set()
 
+    def is_valid_display_pending_order(d):
+        items = d.get('items') or []
+        if not isinstance(items, list) or len(items) == 0:
+            return False
+        cust = str(d.get('customer') or '').strip().upper()
+        if not cust or cust == 'UNKNOWN':
+            return False
+        return True
+
     # 1. Try fetching from MongoDB
     db = get_mongo_db()
     if db is not None:
         try:
             cursor = db['pending_orders'].find({'status': {'$in': ['pending', 'updated']}}).sort('updated_at', -1)
             for doc in cursor:
+                if not is_valid_display_pending_order(doc):
+                    continue
                 doc['id'] = str(doc.get('_id'))
                 if 'created_at' in doc and isinstance(doc['created_at'], datetime):
                     doc['created_at'] = doc['created_at'].isoformat()
@@ -1649,6 +1660,8 @@ def get_pending_orders():
     local_data = load_local_pending_orders()
     for po_id, doc in local_data.items():
         if doc.get('status') in ['pending', 'updated']:
+            if not is_valid_display_pending_order(doc):
+                continue
             doc_id = str(doc.get('_id') or po_id)
             cust_po = str(doc.get('customer_po') or po_id)
             if doc_id not in seen_ids and cust_po not in seen_ids:

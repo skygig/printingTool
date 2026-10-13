@@ -53,12 +53,123 @@ def extract_pdf_texts(pdf_input):
     return full_text, full_layout, layout_pages
 
 
+def is_rms_internal_document(full_text, full_layout):
+    """
+    Detects whether the document is an RMS internal document (e.g., Packing Slip,
+    Commercial Invoice, internal stock PO issued by RMS to a vendor, or Certificate of Resale)
+    rather than an incoming customer Purchase Order.
+    Returns (is_internal: bool, reason: str).
+    """
+    first_1500 = (full_text[:1500] + '\n' + full_layout[:1500]).lower()
+    combined = (full_text + '\n' + full_layout).lower()
+
+    # 1. RMS Packing Slip (e.g. PS 42300304814, PS 42300276510)
+    if 'packing slip' in first_1500 and ('s.o. no' in first_1500 or 'tax id 36-4426459' in combined or 'sold to' in first_1500):
+        return True, 'RMS Packing Slip'
+
+    # 2. RMS Commercial Invoice (e.g. CI 114784-2)
+    if 'commercial invoice' in first_1500 and ('rms international' in combined or 'plainfield' in combined or 'tax id 36-4426459' in combined):
+        return True, 'RMS Commercial Invoice'
+
+    # 3. RMS Internal Purchase Order (e.g. PO 10055 where RMS orders parts from vendor Rittertech)
+    # Issuer header is RMS INTERNATIONAL Inc, recipient is 'Vendor:', ship-to is RMS International
+    if 'rms international' in first_1500 and ('accounting@rmsint.net' in combined or ('vendor:' in combined and ('ship to' in combined and 'rms' in combined))):
+        return True, 'RMS Internal PO'
+
+    # 4. Tax / Resale certificates (e.g. CRT-61)
+    if 'certificate of resale' in combined or 'crt-61' in combined:
+        return True, 'Certificate of Resale'
+
+    return False, ''
+
+
+def is_ge_po_format(full_text, full_layout):
+    """
+    Validates whether the PDF matches the GE Purchase Order format (sample_pos/ge_po_sample.pdf).
+    Must:
+    - Not be an RMS internal document (packing slip, internal PO, invoice)
+    - Contain GE entity/identification (GE Energy, GE Vernova, GE Power, etc.)
+    - Contain GE PO structural header (PURCHASE ORDER NUMBER, FAX_INFO)
+    - Contain GE PO elements (BUYER, ORDER DATE, or GE POWER TERMS)
+    Returns (is_valid: bool, reason: str).
+    """
+    is_internal, reason = is_rms_internal_document(full_text, full_layout)
+    if is_internal:
+        return False, f'Rejected: {reason}'
+
+    combined = (full_text + '\n' + full_layout).lower()
+
+    # Must contain GE identifier
+    has_ge = any(k in combined for k in [
+        'ge energy', 'ge vernova', 'ge power', 'ge gas power',
+        'ge aerospace', 'ge internal', 'general electric'
+    ])
+    if not has_ge:
+        return False, 'Missing GE customer identifier'
+
+    # Must have GE PO identifier
+    has_po_hdr = ('purchase order number' in combined) or ('fax_info:' in combined)
+    if not has_po_hdr:
+        return False, 'Missing PURCHASE ORDER NUMBER or FAX_INFO'
+
+    # Must have GE PO structural fields
+    has_buyer = 'buyer:' in combined
+    has_order_date = 'order date:' in combined
+    has_terms = 'ge power terms' in combined or 'invoice mail' in combined or 'supplier:' in combined
+    if not (has_buyer or has_order_date or has_terms):
+        return False, 'Missing GE PO structural fields (BUYER / ORDER DATE)'
+
+    return True, 'Valid GE PO format'
+
+
+def is_jord_po_format(full_text, full_layout):
+    """
+    Validates whether the PDF matches the Jord Purchase Order format (sample_pos/jord_po_sample.pdf).
+    Must:
+    - Not be an RMS internal document
+    - Not be purely a Terms & Conditions document without order details
+    - Not be a Quotation document
+    - Contain Jord identifier
+    - Contain Jord PO number header
+    - Contain Jord order details and/or line items table
+    Returns (is_valid: bool, reason: str).
+    """
+    is_internal, reason = is_rms_internal_document(full_text, full_layout)
+    if is_internal:
+        return False, f'Rejected: {reason}'
+
+    first_1500 = (full_text[:1500] + '\n' + full_layout[:1500]).lower()
+    combined = (full_text + '\n' + full_layout).lower()
+
+    # Filter out secondary documents (e.g. Terms & Conditions attached alongside PO)
+    if 'standard terms and conditions for purchase' in first_1500 and 'order details' not in combined and 'job no' not in combined:
+        return False, 'Rejected: Jord Terms and Conditions document (no PO items)'
+
+    # Filter out quotation documents
+    if 'quotation' in first_1500 and 'purchase order' not in first_1500:
+        return False, 'Rejected: Quotation document'
+
+    has_jord = 'jord' in combined
+    if not has_jord:
+        return False, 'Missing Jord customer identifier'
+
+    has_po_no = ('jord order no' in combined) or (re.search(r'order\s+no\.?\s*\d+', combined) is not None)
+    has_details = ('order details' in combined) or (('order date' in combined) and ('delivery date' in combined or 'order initiator' in combined))
+    has_items_hdr = ('job no' in combined) or ('cost code' in combined) or ('unit price' in combined) or ('total cost' in combined)
+
+    if not (has_po_no and (has_details or has_items_hdr)):
+        return False, 'Missing Jord PO structural fields (Order Details / Items table)'
+
+    return True, 'Valid Jord PO format'
+
+
 def detect_customer_type(full_text, full_layout):
-    """Detect whether the PO belongs to GE, Jord, or unknown."""
-    lower_text = (full_text + '\n' + full_layout).lower()
-    if 'ge energy' in lower_text or 'ge power' in lower_text or 'ge gas power' in lower_text or 'ge internal' in lower_text:
+    """Detect whether the PO belongs to GE, Jord, or unknown, respecting PO format validation."""
+    if is_rms_internal_document(full_text, full_layout)[0]:
+        return 'UNKNOWN'
+    if is_ge_po_format(full_text, full_layout)[0]:
         return 'GE'
-    if 'jord' in lower_text:
+    if is_jord_po_format(full_text, full_layout)[0]:
         return 'Jord'
     return 'UNKNOWN'
 

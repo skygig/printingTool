@@ -44,10 +44,37 @@ MONGODB_URI = os.environ.get('MONGODB_URI')
 RMS_ORDERS_BASE_DIR = os.environ.get('RMS_ORDERS_BASE_DIR', r'Z:\RMS Orders')
 LOCAL_PENDING_FILE = os.path.join(BASE_DIR, 'pending_orders_local.json')
 
-# Customer domain recognition
+# Customer & internal domain recognition
+INTERNAL_DOMAINS = ['rmsint.net']
 GE_DOMAINS = ['gevernova.com', 'ge.com', 'geaerospace.com', 'geenergy.com']
 JORD_DOMAINS = ['jordenergy.com.au', 'jord.com.au', 'jord.com']
 TEST_EMAILS = ['developer.akash8@gmail.com']
+
+
+def get_customer_from_sender(sender_email, sender_name='', subject=''):
+    """
+    Identifies expected customer based strictly on sender email domain.
+    Internal RMS emails (e.g. accounting@rmsint.net, sales@rmsint.net) are explicitly rejected
+    to prevent internal PO confirmations / packing slips from being added as customer orders.
+    """
+    sender_clean = str(sender_email or '').strip().lower()
+
+    # 1. Reject internal RMS communications
+    if any(sender_clean.endswith('@' + d) or ('@' + d) in sender_clean for d in INTERNAL_DOMAINS):
+        return 'IGNORE_INTERNAL'
+
+    # 2. Check customer domains
+    if any(d in sender_clean for d in GE_DOMAINS):
+        return 'GE'
+    if any(d in sender_clean for d in JORD_DOMAINS):
+        return 'Jord'
+
+    # 3. Check configured test emails
+    clean_test = [t.strip().lower() for t in TEST_EMAILS if t.strip()]
+    if any(t in sender_clean for t in clean_test):
+        return 'TEST'
+
+    return None
 
 # Non-PO automated system notifications to ignore
 IGNORED_SUBJECT_KEYWORDS = [
@@ -176,60 +203,90 @@ def save_pending_order_record(record, db=None):
     return saved_mongo
 
 
-def process_po_pdf(pdf_path, email_metadata=None, base_storage_dir=None, db=None):
+def process_po_pdf(pdf_path, email_metadata=None, base_storage_dir=None, db=None, expected_customer=None):
     """
     Core processor for a PO PDF attachment:
-    1. Extracts PO details via po_extractor
-    2. Validates PO number & customer
-    3. Archives file to Z:\\RMS Orders\\<Customer>\\<PO>\\...
-    4. Upserts to pending_orders (MongoDB + local fallback)
+    1. Validates that the PDF matches the expected customer PO format (GE or Jord)
+    2. Ensures the document is not an RMS internal document (packing slip, internal PO, CI, tax cert)
+    3. Extracts PO details and verifies len(items) > 0
+    4. Archives file to Z:\\RMS Orders\\<Customer>\\<PO>\\...
+    5. Upserts to pending_orders (MongoDB + local fallback)
     """
-    from po_extractor import extract_and_sync_po
+    from po_extractor import (
+        extract_pdf_texts, is_rms_internal_document,
+        is_ge_po_format, is_jord_po_format,
+        extract_ge_po, extract_jord_po
+    )
 
     if not os.path.exists(pdf_path):
         print(f"[ERROR] PDF file does not exist: {pdf_path}")
         return None
 
+    filename = os.path.basename(pdf_path)
+
+    # 1. Extract text and check for RMS internal documents
     try:
-        data = extract_and_sync_po(pdf_path)
+        full_text, full_layout, layout_pages = extract_pdf_texts(pdf_path)
     except Exception as e:
-        print(f"[ERROR] Failed extracting PO from {pdf_path}: {e}")
+        print(f"[ERROR] Failed extracting text from {filename}: {e}")
         return None
 
-    customer = data.get('customer', 'UNKNOWN')
+    is_rms, rms_reason = is_rms_internal_document(full_text, full_layout)
+    if is_rms:
+        print(f"[SKIP] Attachment '{filename}' rejected: {rms_reason} (not a customer PO).")
+        return None
+
+    # 2. Validate against expected customer PO format
+    target_customer = expected_customer
+    data = None
+    customer = None
+
+    if target_customer == 'GE':
+        is_valid, reason = is_ge_po_format(full_text, full_layout)
+        if not is_valid:
+            print(f"[SKIP] Attachment '{filename}' does not match GE PO sample format: {reason}.")
+            return None
+        data = extract_ge_po(full_text, full_layout, layout_pages)
+        customer = 'GE'
+    elif target_customer in ['Jord', 'Jords']:
+        is_valid, reason = is_jord_po_format(full_text, full_layout)
+        if not is_valid:
+            print(f"[SKIP] Attachment '{filename}' does not match Jord PO sample format: {reason}.")
+            return None
+        data = extract_jord_po(full_text, full_layout, layout_pages)
+        customer = 'Jord'
+    elif target_customer in ['TEST', None]:
+        # For test emails or direct calls: check GE first, then Jord
+        is_ge, ge_reason = is_ge_po_format(full_text, full_layout)
+        if is_ge:
+            data = extract_ge_po(full_text, full_layout, layout_pages)
+            customer = 'GE'
+        else:
+            is_jord, jord_reason = is_jord_po_format(full_text, full_layout)
+            if is_jord:
+                data = extract_jord_po(full_text, full_layout, layout_pages)
+                customer = 'Jord'
+            else:
+                print(f"[SKIP] Attachment '{filename}' does not match GE ({ge_reason}) or Jord ({jord_reason}) PO format.")
+                return None
+    else:
+        print(f"[SKIP] Unrecognized customer '{target_customer}' for attachment '{filename}'.")
+        return None
+
     po_num = str(data.get('customer_po') or '').strip()
     items = data.get('items', [])
 
-    # Fallback customer from email subject if UNKNOWN
-    if customer == 'UNKNOWN' and email_metadata:
-        subj = (email_metadata.get('subject') or '').lower()
-        if 'ge' in subj:
-            customer = 'GE'
-        elif 'jord' in subj:
-            customer = 'Jord'
-
-    # Fallback PO number from email subject if PDF extraction failed or gave invalid token
-    if not is_valid_po_number(po_num) and email_metadata:
-        subj = email_metadata.get('subject') or ''
-        # Look specifically for patterns like "PO Number: 42300302929" or "PO #116509"
-        po_match = re.search(r'\b(?:PO(?:\s+Number|\s+No\.?|\s*#)?|Order\s*(?:No\.?|#)?)\s*[:#\-]?\s*([A-Za-z0-9\-]{4,})', subj, re.I)
-        if po_match:
-            candidate = po_match.group(1).strip()
-            if is_valid_po_number(candidate):
-                po_num = candidate
-                print(f"[INFO] Fallback: Extracted PO #{po_num} from email subject: '{subj}'")
-
-    # Validate that we have a real PO
+    # 3. Validate that we have a real PO number extracted from the document
     if not is_valid_po_number(po_num):
-        print(f"[SKIP] Non-PO attachment '{os.path.basename(pdf_path)}' (Extracted candidate: '{po_num}').")
+        print(f"[SKIP] Attachment '{filename}' has invalid or missing PO number '{po_num}'.")
         return None
 
-    # If 0 items were extracted and customer wasn't detected, it's likely a non-PO document
-    if len(items) == 0 and customer == 'UNKNOWN':
-        print(f"[SKIP] No line items and unknown customer for '{os.path.basename(pdf_path)}'.")
+    # 4. CRITICAL: Strictly require len(items) > 0
+    if len(items) == 0:
+        print(f"[SKIP] Attachment '{filename}' listed 0 items (len(items) > 0 required for pending orders).")
         return None
 
-    print(f"[INFO] Extracted PO: #{po_num} | Customer: {customer} | Items: {len(items)}")
+    print(f"[INFO] Verified valid {customer} PO: #{po_num} | Items: {len(items)} from '{filename}'")
 
     # Resolve target archive folder
     target_folder = get_target_storage_dir(customer, po_num, base_dir=base_storage_dir)
@@ -382,25 +439,21 @@ def scan_outlook_desktop_inbox(folder_name=None, lookback_minutes=2, mark_read=T
                 sender_email = get_sender_smtp_address(message)
                 sender_name = str(getattr(message, 'SenderName', '') or '').strip()
                 subject = str(getattr(message, 'Subject', '') or '').strip()
-                combined_sender = (sender_email + " " + sender_name).lower()
-                clean_test_emails = [e.strip().lower() for e in TEST_EMAILS if e.strip()]
 
                 # Skip automated system notifications (PUDN reports, tracking notices, etc.)
                 if any(ign in subject.lower() for ign in IGNORED_SUBJECT_KEYWORDS):
                     continue
 
-                # Check if sender matches GE, Jord, or Test emails
-                is_ge = any(d in combined_sender for d in GE_DOMAINS) or 'ge' in subject.lower()
-                is_jord = any(d in combined_sender for d in JORD_DOMAINS) or 'jord' in subject.lower()
-                is_test = any(t in combined_sender or t == sender_email for t in clean_test_emails)
-
-                if not (is_ge or is_jord or is_test):
+                cust_type = get_customer_from_sender(sender_email, sender_name, subject)
+                if cust_type == 'IGNORE_INTERNAL':
+                    continue
+                if not cust_type:
                     continue
 
-                if is_test:
-                    print(f"[TEST] Processing test email from: {sender_email or combined_sender} | Subject: '{subject}'")
+                if cust_type == 'TEST':
+                    print(f"[TEST] Processing test email from: {sender_email} | Subject: '{subject}'")
                 else:
-                    print(f"[INFO] Processing matching email: '{subject}' from {sender_email}")
+                    print(f"[INFO] Processing {cust_type} customer email: '{subject}' from {sender_email}")
 
                 attachments = getattr(message, 'Attachments', None)
                 if not attachments or attachments.Count == 0:
@@ -420,7 +473,12 @@ def scan_outlook_desktop_inbox(folder_name=None, lookback_minutes=2, mark_read=T
                         temp_att_path = os.path.join(tmp_dir, att_name)
                         att.SaveAsFile(temp_att_path)
 
-                        result = process_po_pdf(temp_att_path, email_metadata=email_meta, db=db)
+                        result = process_po_pdf(
+                            temp_att_path,
+                            email_metadata=email_meta,
+                            db=db,
+                            expected_customer=cust_type
+                        )
                         if result:
                             po_found_for_msg = True
                             total_processed += 1
@@ -454,6 +512,11 @@ def process_eml_file(eml_path, base_storage_dir=None, db=None):
     subject = msg.get('Subject', '')
     date_header = msg.get('Date', '')
 
+    cust_type = get_customer_from_sender(sender, subject=subject)
+    if cust_type == 'IGNORE_INTERNAL':
+        print(f"[SKIP] Ignoring internal RMS email file: {eml_path}")
+        return False
+
     email_meta = {
         'from': sender,
         'subject': subject,
@@ -470,7 +533,13 @@ def process_eml_file(eml_path, base_storage_dir=None, db=None):
                 with open(tmp_file, 'wb') as pf:
                     pf.write(part.get_payload(decode=True))
 
-                res = process_po_pdf(tmp_file, email_metadata=email_meta, base_storage_dir=base_storage_dir, db=db)
+                res = process_po_pdf(
+                    tmp_file,
+                    email_metadata=email_meta,
+                    base_storage_dir=base_storage_dir,
+                    db=db,
+                    expected_customer=cust_type
+                )
                 if res:
                     processed_any = True
 

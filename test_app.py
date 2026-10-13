@@ -1719,7 +1719,108 @@ class TestDocumentGeneratorApp(unittest.TestCase):
             app.config['TESTING'] = True
             app.testing = True
 
+    def test_po_format_validation_and_rejection_rules(self):
+        """Test strict PO format validation and rejection of RMS internal documents / quotes."""
+        print("Testing PO format validation and rejection rules...")
+        from po_extractor import (
+            extract_pdf_texts, is_rms_internal_document,
+            is_ge_po_format, is_jord_po_format, detect_customer_type
+        )
+
+        base_dir = os.path.dirname(os.path.abspath(__file__))
+        ge_pdf = os.path.join(base_dir, 'sample_pos', 'ge_po_sample.pdf')
+        jord_pdf = os.path.join(base_dir, 'sample_pos', 'jord_po_sample.pdf')
+        ps_pdf = os.path.join(base_dir, 'PS 42300276510.pdf')
+        ci_pdf = os.path.join(base_dir, 'CI 114784-2.pdf')
+
+        # 1. GE PO sample must pass GE validation and detect as GE
+        txt, ltxt, _ = extract_pdf_texts(ge_pdf)
+        self.assertFalse(is_rms_internal_document(txt, ltxt)[0])
+        ge_valid, _ = is_ge_po_format(txt, ltxt)
+        self.assertTrue(ge_valid)
+        self.assertFalse(is_jord_po_format(txt, ltxt)[0])
+        self.assertEqual(detect_customer_type(txt, ltxt), 'GE')
+
+        # 2. Jord PO sample must pass Jord validation and detect as Jord
+        txt_j, ltxt_j, _ = extract_pdf_texts(jord_pdf)
+        self.assertFalse(is_rms_internal_document(txt_j, ltxt_j)[0])
+        jord_valid, _ = is_jord_po_format(txt_j, ltxt_j)
+        self.assertTrue(jord_valid)
+        self.assertFalse(is_ge_po_format(txt_j, ltxt_j)[0])
+        self.assertEqual(detect_customer_type(txt_j, ltxt_j), 'Jord')
+
+        # 3. RMS Packing Slip must be identified as internal and rejected
+        if os.path.exists(ps_pdf):
+            txt_ps, ltxt_ps, _ = extract_pdf_texts(ps_pdf)
+            is_internal, reason = is_rms_internal_document(txt_ps, ltxt_ps)
+            self.assertTrue(is_internal)
+            self.assertIn('Packing Slip', reason)
+            self.assertFalse(is_ge_po_format(txt_ps, ltxt_ps)[0])
+            self.assertFalse(is_jord_po_format(txt_ps, ltxt_ps)[0])
+            self.assertEqual(detect_customer_type(txt_ps, ltxt_ps), 'UNKNOWN')
+
+        # 4. RMS Commercial Invoice must be identified as internal and rejected
+        if os.path.exists(ci_pdf):
+            txt_ci, ltxt_ci, _ = extract_pdf_texts(ci_pdf)
+            is_internal_ci, reason_ci = is_rms_internal_document(txt_ci, ltxt_ci)
+            self.assertTrue(is_internal_ci)
+            self.assertIn('Commercial Invoice', reason_ci)
+            self.assertFalse(is_ge_po_format(txt_ci, ltxt_ci)[0])
+            self.assertFalse(is_jord_po_format(txt_ci, ltxt_ci)[0])
+            self.assertEqual(detect_customer_type(txt_ci, ltxt_ci), 'UNKNOWN')
+
+        print("  PO format validation and rejection rules verified successfully!")
+
+    def test_outlook_po_sync_rules_and_internal_filtering(self):
+        """Test sender classification, attachment validation, and 0-item skipping in outlook_po_sync."""
+        print("Testing outlook sync sender filtering and attachment rules...")
+        import tempfile
+        from outlook_po_sync import get_customer_from_sender, process_po_pdf, process_eml_file
+
+        # 1. Sender classification
+        self.assertEqual(get_customer_from_sender('accounting@rmsint.net'), 'IGNORE_INTERNAL')
+        self.assertEqual(get_customer_from_sender('sales@rmsint.net'), 'IGNORE_INTERNAL')
+        self.assertEqual(get_customer_from_sender('support@rmsint.net'), 'IGNORE_INTERNAL')
+        self.assertEqual(get_customer_from_sender('buyer@ge.com'), 'GE')
+        self.assertEqual(get_customer_from_sender('buyer@gevernova.com'), 'GE')
+        self.assertEqual(get_customer_from_sender('contact@jordenergy.com.au'), 'Jord')
+        self.assertEqual(get_customer_from_sender('developer.akash8@gmail.com'), 'TEST')
+        self.assertIsNone(get_customer_from_sender('random_spam@xyz.com'))
+
+        # 2. process_po_pdf rejects internal documents
+        base_dir = os.path.dirname(os.path.abspath(__file__))
+        ps_pdf = os.path.join(base_dir, 'PS 42300276510.pdf')
+        if os.path.exists(ps_pdf):
+            res_ps = process_po_pdf(ps_pdf, expected_customer='GE')
+            self.assertIsNone(res_ps)
+
+        # 3. process_po_pdf accepts valid GE PO
+        ge_pdf = os.path.join(base_dir, 'sample_pos', 'ge_po_sample.pdf')
+        with tempfile.TemporaryDirectory() as tmp_storage:
+            res_ge = process_po_pdf(ge_pdf, expected_customer='GE', base_storage_dir=tmp_storage)
+            self.assertIsNotNone(res_ge)
+            self.assertEqual(res_ge['customer'], 'GE')
+            self.assertTrue(len(res_ge['items']) > 0)
+
+        # 4. Multi-attachment EML: processes only genuine PO, skips Quote attachment
+        jord_eml = os.path.join(base_dir, 'example-customer-emails', 'Price Confirmation – JEN2186_JEN2209 – Chevron Kilby E025 – Receptacle – RMS.eml')
+        if os.path.exists(jord_eml):
+            with tempfile.TemporaryDirectory() as tmp_storage:
+                processed = process_eml_file(jord_eml, base_storage_dir=tmp_storage)
+                self.assertTrue(processed)
+                # Verify PO-116509 was saved in target storage
+                jord_order_dir = os.path.join(tmp_storage, 'Jord', '116509', 'pdfs')
+                self.assertTrue(os.path.exists(jord_order_dir))
+                files_saved = os.listdir(jord_order_dir)
+                self.assertTrue(any('PO-116509' in f for f in files_saved))
+                # Verify quote was NOT saved
+                self.assertFalse(any('Quote' in f for f in files_saved))
+
+        print("  Outlook sync sender filtering and attachment rules verified successfully!")
+
+
 if __name__ == '__main__':
     unittest.main()
+
 
 
