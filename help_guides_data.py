@@ -604,34 +604,74 @@ HELP_GUIDES = {
             {
                 "id": "part-4",
                 "title": "Part 4 · Order Entry — creating a new order",
-                "description": "This tab is only available to raj and sales. Use it when an order is not in the sheet yet.",
+                "description": "This tab is only available to raj and sales. Use it to review automated pending customer POs or to manually enter an order.",
                 "steps": [
                     {
                         "step_number": 1,
-                        "title": "Fill in the customer details",
-                        "description": "Click Order Entry, then pick the customer. Choosing one fills the Ship To Address and Contact dropdowns with the details already on file for them. Anything you type in Notes here applies to the whole order."
+                        "title": "Check the Pending Orders queue (auto-synced from email)",
+                        "description": "At the top of the Order Entry tab, the Pending Orders section automatically displays customer purchase orders extracted from incoming emails (GE and Jord). Each row shows Customer, Customer P.O. #, Date Received, Need By Date, number of line items, Status / Revision badge, and available action buttons.",
+                        "image": "/guide_assets/pending_orders_table.png",
+                        "image_caption": "Pending Orders queue showing customer orders, status badges, and action buttons.",
+                        "buttons": [
+                            {"name": "🔄 Refresh", "description": "Fetches the latest incoming customer purchase orders from the database without refreshing the whole web page."},
+                            {"name": "🔍 Verify & Accept", "description": "Displayed for brand new customer POs ('New RFQ / PO'). Opens the split document verification view to review the original customer PDF against extracted fields before adding to Excel."},
+                            {"name": "🔍 Review Difference", "description": "Displayed for revised POs ('⚠️ Revision / Updated'). Opens a side-by-side comparison modal with previous version values on the left and updated values highlighted in green on the right."},
+                            {"name": "👁️ View Details", "description": "Displayed for identical existing POs ('⚠️ Existing'). Opens the standard view of the order information and line items."},
+                            {"name": "✅ Accept", "description": "Displayed on identical existing POs ('⚠️ Existing') to immediately commit and write the order to the Excel tracking sheet."},
+                            {"name": "🗑️ Delete", "description": "Rejects the pending purchase order and removes it permanently from the pending review list."}
+                        ],
+                        "tip": "Internal RMS documents (e.g. Packing Slips, Commercial Invoices) and zero-item confirmation messages are automatically filtered out during email synchronization."
                     },
                     {
                         "step_number": 2,
+                        "title": "Verify customer PO document & extracted records (for New POs)",
+                        "description": "When clicking 🔍 Verify & Accept on a new order, a split verification modal opens. Staff can visually verify the customer's attached PDF document on the left against the extracted order details and line items table on the right.",
+                        "image": "/guide_assets/po_document_verification.png",
+                        "image_caption": "Document Verification View with original PDF preview on the left and extracted Excel fields on the right.",
+                        "buttons": [
+                            {"name": "Document Preview (Left)", "description": "Interactive embedded PDF viewer showing the customer's purchase order with thumbnail navigation panel collapsed for full width reading."},
+                            {"name": "Open Full PDF ↗", "description": "Opens the complete PDF in a new browser tab for full-screen inspection, printing, or local download."},
+                            {"name": "Extracted Details (Right)", "description": "Lists customer info, order dates, contact email, delivery address, notes, and the line items table that will be written to Excel."},
+                            {"name": "☑️ Verified Checkbox", "description": "Mandatory check: 'I have verified the customer PO document & extracted data'. The Accept button stays locked until this is ticked."},
+                            {"name": "📝 Load into Form", "description": "Transfers all extracted customer header fields and line items directly into the manual Order Entry form below for further manual edits."},
+                            {"name": "🗑️ Delete", "description": "Rejects and dismisses the pending order from the review queue."},
+                            {"name": "💾 Accept & Add to Sheet", "description": "Enabled only after checking the verification box. Immediately appends the new order and line items to the active Excel tracking sheet."}
+                        ],
+                        "note": "The Accept button is intentionally disabled until an employee checks the verification checkbox to prevent incorrect or uninspected data from entering the tracking sheet."
+                    },
+                    {
+                        "step_number": 3,
+                        "title": "Review revisions & compare differences (for Updated POs)",
+                        "description": "If a customer sends a revised version of a PO that already exists in the system, it is marked as '⚠️ Revision / Updated'. Clicking 🔍 Review Difference displays a side-by-side comparison.",
+                        "image": "/guide_assets/po_difference_view.png",
+                        "image_caption": "Revision Difference View comparing the Older Version on the left against the Newer Version on the right with green highlights.",
+                        "buttons": [
+                            {"name": "Older Version (Left)", "description": "Displays the previous version of the PO currently saved in the database or active Excel tracking sheet."},
+                            {"name": "Newer Version (Right)", "description": "Displays the latest revision received from the customer, highlighting newly added items or modified quantities in light green."},
+                            {"name": "View Mode Toggle", "description": "Allows switching between the Side-by-Side Difference View and the Single Document Verification View."},
+                            {"name": "💾 Accept & Add to Sheet", "description": "Confirms the revision and updates the existing PO records in the Excel tracking sheet."}
+                        ]
+                    },
+                    {
+                        "step_number": 4,
+                        "title": "Fill in the customer details for manual orders",
+                        "description": "If creating an order manually from scratch (or after clicking 📝 Load into Form), click Order Entry, then pick the customer. Choosing one fills the Ship To Address and Contact dropdowns with the details already on file for them. Anything you type in Notes here applies to the whole order."
+                    },
+                    {
+                        "step_number": 5,
                         "title": "Add a customer, address or contact that is missing",
                         "description": "Pick + Add New Customer... from any of those three dropdowns, fill in the box and save. It is remembered for next time."
                     },
                     {
-                        "step_number": 3,
+                        "step_number": 6,
                         "title": "Give each line its RMS P.O., Vendor P.O. and dates",
                         "description": "The first four columns of the items table belong to that line only. RMS P.O. is required on every line. Vendor P.O., RMS Order Date and RMS Need by Date are optional.",
                         "tip": "Click + Add Item and the new line copies the RMS P.O. and both dates down from the line above. Overtype them on any line that differs."
                     },
                     {
-                        "step_number": 4,
-                        "title": "Fill in the part details",
-                        "description": "The rest of the row is the part itself: part number, description, quantity, and optionally manufacturer, vendor and notes. Description is what identifies the item — put the full part description there.",
-                        "tip": "The table scrolls sideways if the window is narrow — drag inside it to reach the columns on the right."
-                    },
-                    {
-                        "step_number": 5,
-                        "title": "Add any notes and save",
-                        "description": "Notes for the order go in the Notes box up in Customer Details. Then click Save Order, and the new rows appear in Shipping and Receiving straight away.",
+                        "step_number": 7,
+                        "title": "Fill in part details, add notes and save",
+                        "description": "The rest of the row is the part itself: part number, description, quantity, and optionally manufacturer, vendor and notes. After filling in details, click Save Order, and the new rows appear in Shipping and Receiving straight away.",
                         "note": "If a line is missing its RMS P.O. the save stops and that box is outlined in red. Fill it in and click Save Order again."
                     }
                 ]
@@ -640,6 +680,11 @@ HELP_GUIDES = {
                 "id": "part-5",
                 "title": "Part 5 · Quick reference & Troubleshooting",
                 "quick_reference": [
+                    {"action": "Check incoming customer POs", "instructions": "Go to Order Entry and view the Pending Orders table at the top."},
+                    {"action": "Verify a new customer PO document", "instructions": "Click 🔍 Verify & Accept, compare PDF with extracted data, tick the verification checkbox, and click Accept."},
+                    {"action": "Review differences on a revised PO", "instructions": "Click 🔍 Review Difference to view older vs newer values highlighted in green."},
+                    {"action": "Transfer pending PO into manual form", "instructions": "Open the order modal and click 📝 Load into Form."},
+                    {"action": "Reject a pending customer PO", "instructions": "Click 🗑️ Delete on the pending order row or inside the review modal."},
                     {"action": "Find an order fast", "instructions": "Type the customer P.O. into the search box."},
                     {"action": "Change which Excel file is used", "instructions": "Click Pick File in the second bar."},
                     {"action": "Change the sheet", "instructions": "Use the dropdown beside the file name. Normally Main."},
@@ -842,33 +887,74 @@ HELP_GUIDES = {
             {
                 "id": "part-4",
                 "title": "Part 4 · Order Entry — creating a new order",
-                "description": "This tab is only available to raj and sales. Use it when an order is not in the sheet yet.",
+                "description": "This tab is only available to raj and sales. Use it to review automated pending customer POs or to manually enter an order.",
                 "steps": [
                     {
                         "step_number": 1,
-                        "title": "Fill in the customer details",
-                        "description": "Click Order Entry, then pick the customer. Choosing one fills the Ship To Address and Contact dropdowns with the details already on file for them."
+                        "title": "Check the Pending Orders queue (auto-synced from email)",
+                        "description": "At the top of the Order Entry tab, the Pending Orders section automatically displays customer purchase orders extracted from incoming emails (GE and Jord). Each row shows Customer, Customer P.O. #, Date Received, Need By Date, number of line items, Status / Revision badge, and available action buttons.",
+                        "image": "/guide_assets/pending_orders_table.png",
+                        "image_caption": "Pending Orders queue showing customer orders, status badges, and action buttons.",
+                        "buttons": [
+                            {"name": "🔄 Refresh", "description": "Fetches the latest incoming customer purchase orders from the database without refreshing the whole web page."},
+                            {"name": "🔍 Verify & Accept", "description": "Displayed for brand new customer POs ('New RFQ / PO'). Opens the split document verification view to review the original customer PDF against extracted fields before adding to Excel."},
+                            {"name": "🔍 Review Difference", "description": "Displayed for revised POs ('⚠️ Revision / Updated'). Opens a side-by-side comparison modal with previous version values on the left and updated values highlighted in green on the right."},
+                            {"name": "👁️ View Details", "description": "Displayed for identical existing POs ('⚠️ Existing'). Opens the standard view of the order information and line items."},
+                            {"name": "✅ Accept", "description": "Displayed on identical existing POs ('⚠️ Existing') to immediately commit and write the order to the Excel tracking sheet."},
+                            {"name": "🗑️ Delete", "description": "Rejects the pending purchase order and removes it permanently from the pending review list."}
+                        ],
+                        "tip": "Internal RMS documents (e.g. Packing Slips, Commercial Invoices) and zero-item confirmation messages are automatically filtered out during email synchronization."
                     },
                     {
                         "step_number": 2,
+                        "title": "Verify customer PO document & extracted records (for New POs)",
+                        "description": "When clicking 🔍 Verify & Accept on a new order, a split verification modal opens. Staff can visually verify the customer's attached PDF document on the left against the extracted order details and line items table on the right.",
+                        "image": "/guide_assets/po_document_verification.png",
+                        "image_caption": "Document Verification View with original PDF preview on the left and extracted Excel fields on the right.",
+                        "buttons": [
+                            {"name": "Document Preview (Left)", "description": "Interactive embedded PDF viewer showing the customer's purchase order with thumbnail navigation panel collapsed for full width reading."},
+                            {"name": "Open Full PDF ↗", "description": "Opens the complete PDF in a new browser tab for full-screen inspection, printing, or local download."},
+                            {"name": "Extracted Details (Right)", "description": "Lists customer info, order dates, contact email, delivery address, notes, and the line items table that will be written to Excel."},
+                            {"name": "☑️ Verified Checkbox", "description": "Mandatory check: 'I have verified the customer PO document & extracted data'. The Accept button stays locked until this is ticked."},
+                            {"name": "📝 Load into Form", "description": "Transfers all extracted customer header fields and line items directly into the manual Order Entry form below for further manual edits."},
+                            {"name": "🗑️ Delete", "description": "Rejects and dismisses the pending order from the review queue."},
+                            {"name": "💾 Accept & Add to Sheet", "description": "Enabled only after checking the verification box. Immediately appends the new order and line items to the active Excel tracking sheet."}
+                        ],
+                        "note": "The Accept button is intentionally disabled until an employee checks the verification checkbox to prevent incorrect or uninspected data from entering the tracking sheet."
+                    },
+                    {
+                        "step_number": 3,
+                        "title": "Review revisions & compare differences (for Updated POs)",
+                        "description": "If a customer sends a revised version of a PO that already exists in the system, it is marked as '⚠️ Revision / Updated'. Clicking 🔍 Review Difference displays a side-by-side comparison.",
+                        "image": "/guide_assets/po_difference_view.png",
+                        "image_caption": "Revision Difference View comparing the Older Version on the left against the Newer Version on the right with green highlights.",
+                        "buttons": [
+                            {"name": "Older Version (Left)", "description": "Displays the previous version of the PO currently saved in the database or active Excel tracking sheet."},
+                            {"name": "Newer Version (Right)", "description": "Displays the latest revision received from the customer, highlighting newly added items or modified quantities in light green."},
+                            {"name": "View Mode Toggle", "description": "Allows switching between the Side-by-Side Difference View and the Single Document Verification View."},
+                            {"name": "💾 Accept & Add to Sheet", "description": "Confirms the revision and updates the existing PO records in the Excel tracking sheet."}
+                        ]
+                    },
+                    {
+                        "step_number": 4,
+                        "title": "Fill in customer details for manual orders",
+                        "description": "If creating an order manually from scratch (or after clicking 📝 Load into Form), click Order Entry, then pick the customer. Choosing one fills the Ship To Address and Contact dropdowns with the details already on file for them."
+                    },
+                    {
+                        "step_number": 5,
                         "title": "Add a customer, address or contact that is missing",
                         "description": "Pick + Add New Customer... from any of those three dropdowns, fill in the box and save. It is remembered for next time."
                     },
                     {
-                        "step_number": 3,
+                        "step_number": 6,
                         "title": "Give each line its RMS P.O., Vendor P.O. and dates",
                         "description": "RMS P.O. is required on every line. Vendor P.O., RMS Order Date and RMS Need by Date are optional.",
                         "tip": "Click + Add Item and the new line copies the RMS P.O. and both dates down from the line above."
                     },
                     {
-                        "step_number": 4,
-                        "title": "Fill in the part details",
-                        "description": "Fill in part number, description, quantity, and optionally manufacturer, vendor and notes."
-                    },
-                    {
-                        "step_number": 5,
-                        "title": "Add any notes and save",
-                        "description": "Notes for the order go in the Notes box up in Customer Details. Then click Save Order."
+                        "step_number": 7,
+                        "title": "Fill in part details, add notes and save",
+                        "description": "Fill in part number, description, quantity, and optionally manufacturer, vendor and notes. Then click Save Order, and the new rows appear in Shipping and Receiving straight away."
                     }
                 ]
             },
@@ -876,6 +962,11 @@ HELP_GUIDES = {
                 "id": "part-5",
                 "title": "Part 5 · Quick reference & Troubleshooting",
                 "quick_reference": [
+                    {"action": "Check incoming customer POs", "instructions": "Go to Order Entry and view the Pending Orders table at the top."},
+                    {"action": "Verify a new customer PO document", "instructions": "Click 🔍 Verify & Accept, compare PDF with extracted data, tick the verification checkbox, and click Accept."},
+                    {"action": "Review differences on a revised PO", "instructions": "Click 🔍 Review Difference to view older vs newer values highlighted in green."},
+                    {"action": "Transfer pending PO into manual form", "instructions": "Open the order modal and click 📝 Load into Form."},
+                    {"action": "Reject a pending customer PO", "instructions": "Click 🗑️ Delete on the pending order row or inside the review modal."},
                     {"action": "Find an order fast", "instructions": "Type the customer P.O. into the search box."},
                     {"action": "Change which Excel file is used", "instructions": "Click Pick File in the second bar."},
                     {"action": "Change the sheet", "instructions": "Use the dropdown beside the file name. Normally Main."},

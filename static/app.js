@@ -5310,6 +5310,34 @@ function renderActiveGuide() {
                                 <h4 class="step-title">${escapeHtml(step.title)}</h4>
                             </div>
                             <div class="step-desc">${escapeHtml(step.description)}</div>
+                            ${step.image ? `
+                                <div class="guide-step-image-wrap" style="margin: 12px 0; border: 1.5px solid var(--card-border); border-radius: 10px; overflow: hidden; background: #0f172a; box-shadow: 0 4px 14px rgba(0,0,0,0.15);">
+                                    <img src="${escapeHtml(step.image)}" alt="${escapeHtml(step.title)}" style="width: 100%; height: auto; display: block; max-height: 480px; object-fit: contain; cursor: pointer; transition: opacity 0.2s;" onclick="window.open('${escapeHtml(step.image)}', '_blank')" title="Click to view full resolution in new tab" />
+                                    ${step.image_caption ? `
+                                        <div style="padding: 8px 14px; font-size: 12px; color: var(--text-secondary); background: var(--bg-secondary); border-top: 1px solid var(--card-border); display: flex; align-items: center; justify-content: space-between;">
+                                            <span>📷 <strong>Screenshot:</strong> ${escapeHtml(step.image_caption)}</span>
+                                            <span style="font-size: 11px; opacity: 0.8;">Click image to expand ↗</span>
+                                        </div>
+                                    ` : ''}
+                                </div>
+                            ` : ''}
+                            ${step.buttons && Array.isArray(step.buttons) ? `
+                                <div class="guide-buttons-box" style="margin: 12px 0; background: var(--input-bg); border: 1px solid var(--input-border); border-radius: 10px; padding: 12px 16px;">
+                                    <div style="font-size: 13px; font-weight: 700; color: var(--text-primary); margin-bottom: 10px; display: flex; align-items: center; gap: 6px;">
+                                        <span>🎛️</span> Functionality of Buttons & Controls:
+                                    </div>
+                                    <div style="display: flex; flex-direction: column; gap: 8px;">
+                                        ${step.buttons.map(b => `
+                                            <div style="display: flex; flex-wrap: wrap; gap: 10px; align-items: baseline; font-size: 12.5px; padding: 6px 0; border-bottom: 1px dashed var(--card-border);">
+                                                <div style="min-width: 180px;">
+                                                    <span style="font-weight: 700; display: inline-flex; align-items: center; gap: 4px; padding: 3px 10px; border-radius: 6px; font-size: 12px; background: var(--bg-secondary); border: 1px solid var(--card-border); color: var(--text-primary);">${escapeHtml(b.name || b.label)}</span>
+                                                </div>
+                                                <div style="color: var(--text-secondary); line-height: 1.45; flex: 1; min-width: 240px;">${escapeHtml(b.description || b.action)}</div>
+                                            </div>
+                                        `).join('')}
+                                    </div>
+                                </div>
+                            ` : ''}
                             ${step.action_link ? `
                                 <div style="padding-left: 40px;">
                                     <a href="${escapeHtml(step.action_link)}" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm" style="display: inline-flex; align-items: center; gap: 6px;">
