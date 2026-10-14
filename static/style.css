@@ -3366,3 +3366,49 @@ body.light-theme .btn-copy-cred:hover {
     border-left: 3px solid #f59e0b !important;
 }
 
+/* Document Verification Split View & Checkbox */
+#modal-verification-split {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 18px;
+    align-items: stretch;
+}
+
+@media (max-width: 960px) {
+    #modal-verification-split {
+        grid-template-columns: 1fr !important;
+    }
+    #modal-pdf-iframe {
+        min-height: 400px !important;
+    }
+}
+
+.btn-action-verify {
+    background: #2563eb !important;
+    color: #ffffff !important;
+    border: 1px solid #1d4ed8 !important;
+    padding: 5px 12px;
+    border-radius: 6px;
+    font-size: 12px;
+    font-weight: 700;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    box-shadow: 0 1px 2px rgba(37, 99, 235, 0.2);
+    transition: all 0.2s ease;
+}
+
+.btn-action-verify:hover {
+    background: #1d4ed8 !important;
+    box-shadow: 0 2px 4px rgba(37, 99, 235, 0.35);
+}
+
+#modal-verify-label:hover {
+    border-color: #94a3b8 !important;
+}
+
+#modal-verify-label input:checked ~ #modal-verify-text {
+    color: #166534 !important;
+}
+

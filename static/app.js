@@ -5569,12 +5569,48 @@ function initPendingOrdersModule() {
         });
     }
 
-    if (btnCloseModal && modal) {
-        btnCloseModal.addEventListener('click', () => {
-            modal.classList.add('hidden');
+    const verifyCheckbox = document.getElementById('modal-verify-checkbox');
+    const verifyLabel = document.getElementById('modal-verify-label');
+
+    if (verifyCheckbox) {
+        verifyCheckbox.addEventListener('change', () => {
+            if (verifyCheckbox.checked) {
+                if (btnModalAccept) {
+                    btnModalAccept.disabled = false;
+                    btnModalAccept.style.opacity = '1';
+                    btnModalAccept.style.cursor = 'pointer';
+                    btnModalAccept.title = '';
+                }
+                if (verifyLabel) {
+                    verifyLabel.style.background = '#f0fdf4';
+                    verifyLabel.style.borderColor = '#22c55e';
+                    verifyLabel.style.color = '#15803d';
+                }
+            } else {
+                if (btnModalAccept) {
+                    btnModalAccept.disabled = true;
+                    btnModalAccept.style.opacity = '0.5';
+                    btnModalAccept.style.cursor = 'not-allowed';
+                    btnModalAccept.title = 'Please check the verification checkbox to confirm the PO data before accepting.';
+                }
+                if (verifyLabel) {
+                    verifyLabel.style.background = '#ffffff';
+                    verifyLabel.style.borderColor = '#cbd5e1';
+                    verifyLabel.style.color = '#1e293b';
+                }
+            }
         });
+    }
+
+    if (btnCloseModal && modal) {
+        const handleCloseModal = () => {
+            modal.classList.add('hidden');
+            const pdfIframe = document.getElementById('modal-pdf-iframe');
+            if (pdfIframe) pdfIframe.src = 'about:blank';
+        };
+        btnCloseModal.addEventListener('click', handleCloseModal);
         modal.addEventListener('click', (e) => {
-            if (e.target === modal) modal.classList.add('hidden');
+            if (e.target === modal) handleCloseModal();
         });
     }
 
@@ -5590,6 +5626,11 @@ function initPendingOrdersModule() {
 
     if (btnModalAccept) {
         btnModalAccept.addEventListener('click', () => {
+            const vCheck = document.getElementById('modal-verify-checkbox');
+            if (vCheck && !vCheck.checked) {
+                showToast("Verification Required", "Please check the verification checkbox to confirm you have reviewed the customer PO document.", null, true);
+                return;
+            }
             if (activeViewingPendingOrder) {
                 const isUpdated = activeViewingPendingOrder.is_updated === true || !!activeViewingOlderVersion;
                 handleAcceptPendingOrder(activeViewingPendingOrder.id || activeViewingPendingOrder._id || activeViewingPendingOrder.customer_po, isUpdated);
@@ -5686,8 +5727,7 @@ function loadPendingOrders(showFeedback = false) {
                     `;
                 } else {
                     actionButtonsHtml = `
-                        <button type="button" class="btn-action-view" data-po="${escapeHtml(poId)}">👁️ View Details</button>
-                        <button type="button" class="btn-action-accept" data-po="${escapeHtml(poId)}" style="margin-left: 6px;">✅ Accept</button>
+                        <button type="button" class="btn-action-verify" data-po="${escapeHtml(poId)}" style="background: #2563eb; color: #fff; border: 1px solid #1d4ed8; padding: 5px 12px; border-radius: 6px; font-size: 12px; font-weight: 700; cursor: pointer; display: inline-flex; align-items: center; gap: 5px; box-shadow: 0 1px 2px rgba(37,99,235,0.2);">🔍 Verify & Accept</button>
                         <button type="button" class="btn-action-delete" data-po="${escapeHtml(poId)}" style="margin-left: 6px;">🗑️ Delete</button>
                     `;
                 }
@@ -5707,6 +5747,7 @@ function loadPendingOrders(showFeedback = false) {
                 // Row action buttons
                 const btnDiff = tr.querySelector('.btn-action-diff');
                 const btnView = tr.querySelector('.btn-action-view');
+                const btnVerify = tr.querySelector('.btn-action-verify');
                 const btnAccept = tr.querySelector('.btn-action-accept');
                 const btnDelete = tr.querySelector('.btn-action-delete');
 
@@ -5716,8 +5757,17 @@ function loadPendingOrders(showFeedback = false) {
                 if (btnView) {
                     btnView.addEventListener('click', () => openPendingOrderDetailsModal(order, 'single'));
                 }
+                if (btnVerify) {
+                    btnVerify.addEventListener('click', () => openPendingOrderDetailsModal(order, 'single'));
+                }
                 if (btnAccept) {
-                    btnAccept.addEventListener('click', () => handleAcceptPendingOrder(poId, isExistingOrUpdated));
+                    btnAccept.addEventListener('click', () => {
+                        if (!isExistingOrUpdated) {
+                            openPendingOrderDetailsModal(order, 'single');
+                        } else {
+                            handleAcceptPendingOrder(poId, isExistingOrUpdated);
+                        }
+                    });
                 }
                 if (btnDelete) {
                     btnDelete.addEventListener('click', () => handleDeletePendingOrder(poId));
@@ -5929,6 +5979,22 @@ function openPendingOrderDetailsModal(order, requestedMode = 'auto') {
         }
     }
 
+    // Reset verification checkbox and accept button on modal open
+    const verifyCheckbox = document.getElementById('modal-verify-checkbox');
+    const verifyLabel = document.getElementById('modal-verify-label');
+    if (verifyCheckbox) verifyCheckbox.checked = false;
+    if (verifyLabel) {
+        verifyLabel.style.background = '#ffffff';
+        verifyLabel.style.borderColor = '#cbd5e1';
+        verifyLabel.style.color = '#1e293b';
+    }
+    if (btnModalAccept) {
+        btnModalAccept.disabled = true;
+        btnModalAccept.style.opacity = '0.5';
+        btnModalAccept.style.cursor = 'not-allowed';
+        btnModalAccept.title = 'Please check the verification checkbox to confirm the PO data before accepting.';
+    }
+
     // Populate Standard Single View fields
     function populateSingleView(currOrder) {
         document.getElementById('modal-customer').textContent = currOrder.customer || '-';
@@ -5939,11 +6005,32 @@ function openPendingOrderDetailsModal(order, requestedMode = 'auto') {
         document.getElementById('modal-ship-to').textContent = currOrder.ship_to || '-';
         document.getElementById('modal-notes').textContent = currOrder.notes || currOrder.outbound_notes || '-';
 
-        const pdfLink = document.getElementById('modal-pdf-link');
-        const pdfFilename = document.getElementById('modal-pdf-filename');
-        if (pdfLink) {
-            pdfLink.href = `/api/pending-orders/${encodeURIComponent(poId)}/pdf`;
-            if (pdfFilename) pdfFilename.textContent = currOrder.pdf_filename || 'View Attached PDF';
+        // Load PDF preview in iframe with navigation panel (thumbnails/page count) collapsed
+        const pdfUrl = `/api/pending-orders/${encodeURIComponent(poId)}/pdf`;
+        const pdfPreviewUrl = `${pdfUrl}#navpanes=0&pagemode=none`;
+        const pdfFilename = currOrder.pdf_filename || `${poId}.pdf`;
+        const pdfFilenameEl = document.getElementById('modal-pdf-filename');
+        const pdfPopout = document.getElementById('modal-pdf-popout');
+        const pdfIframe = document.getElementById('modal-pdf-iframe');
+        const pdfUnavailable = document.getElementById('modal-pdf-unavailable');
+        const pdfFallbackBtn = document.getElementById('modal-pdf-fallback-btn');
+        const pdfUnavailableMsg = document.getElementById('modal-pdf-unavailable-msg');
+
+        if (pdfFilenameEl) pdfFilenameEl.textContent = pdfFilename;
+        if (pdfPopout) pdfPopout.href = pdfPreviewUrl;
+        if (pdfFallbackBtn) pdfFallbackBtn.href = pdfPreviewUrl;
+
+        if (pdfIframe) {
+            pdfIframe.classList.remove('hidden');
+            if (pdfUnavailable) pdfUnavailable.classList.add('hidden');
+            pdfIframe.src = pdfPreviewUrl;
+            pdfIframe.onerror = () => {
+                pdfIframe.classList.add('hidden');
+                if (pdfUnavailable) {
+                    pdfUnavailable.classList.remove('hidden');
+                    if (pdfUnavailableMsg) pdfUnavailableMsg.textContent = `Could not load inline preview for ${pdfFilename}.`;
+                }
+            };
         }
 
         const items = currOrder.items || [];
@@ -6123,7 +6210,7 @@ function openPendingOrderDetailsModal(order, requestedMode = 'auto') {
             } else if (hasDiff) {
                 document.getElementById('modal-po-subtitle').textContent = `Customer: ${currOrder.customer || ''} • Status: Existing PO in System (Revision)`;
             } else {
-                document.getElementById('modal-po-subtitle').textContent = `Customer: ${currOrder.customer || ''} • Status: Pending Approval (New PO)`;
+                document.getElementById('modal-po-subtitle').textContent = `Customer: ${currOrder.customer || ''} • Status: Document Verification Required (New PO)`;
             }
 
             populateSingleView(currOrder);
@@ -6179,6 +6266,9 @@ function openPendingOrderDetailsModal(order, requestedMode = 'auto') {
                 if (viewToggle) viewToggle.classList.add('hidden');
                 if (btnModalAccept) btnModalAccept.textContent = '💾 Accept & Add to Sheet';
                 setViewMode('single');
+                if (requestedMode === 'diff') {
+                    showToast("Standard View", "No previous PO version exists in the system to compare against. Displaying order details.", null, false);
+                }
             }
         })
         .catch(err => {

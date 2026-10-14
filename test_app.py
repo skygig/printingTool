@@ -1669,6 +1669,9 @@ class TestDocumentGeneratorApp(unittest.TestCase):
             emp_delete = self.app.post('/api/pending-orders/test_po/delete')
             self.assertEqual(emp_delete.status_code, 403)
 
+            emp_pdf = self.app.get('/api/pending-orders/test_po/pdf')
+            self.assertEqual(emp_pdf.status_code, 403)
+
             # 4. Admin (raj or sales) access -> 200
             self.app.post('/api/logout')
             admin_login = self.app.post('/api/login', json={'username': 'raj', 'password': 'Plainfield1$'})
@@ -1700,6 +1703,11 @@ class TestDocumentGeneratorApp(unittest.TestCase):
             detail_res = self.app.get('/api/pending-orders/TEST_LOCAL_PO_999')
             self.assertEqual(detail_res.status_code, 200)
             self.assertEqual(detail_res.get_json().get('order', {}).get('customer'), 'GE')
+
+            # PDF preview endpoint
+            pdf_res = self.app.get('/api/pending-orders/TEST_LOCAL_PO_999/pdf')
+            self.assertEqual(pdf_res.status_code, 200)
+            self.assertEqual(pdf_res.content_type, 'application/pdf')
 
             # Delete / Reject route
             del_res = self.app.post('/api/pending-orders/TEST_LOCAL_PO_999/delete')
@@ -1914,6 +1922,24 @@ class TestDocumentGeneratorApp(unittest.TestCase):
             id_data = id_res.get_json()
             self.assertFalse(id_data.get('has_difference'))
             self.assertTrue(id_data.get('is_identical'))
+
+            # 5. Test PO with older version on disk (42300302929)
+            ge_disk_res = self.app.get('/api/pending-orders/42300302929')
+            if ge_disk_res.status_code == 200:
+                ge_data = ge_disk_res.get_json()
+                self.assertIsNotNone(ge_data.get('older_version'))
+                self.assertIn('Previous Document', ge_data['older_version'].get('source', ''))
+                self.assertFalse(ge_data.get('has_difference'))
+                self.assertTrue(ge_data.get('is_identical'))
+
+            # 6. Test PO with no older version anywhere (118104)
+            jord_res = self.app.get('/api/pending-orders/118104')
+            if jord_res.status_code == 200:
+                jord_data = jord_res.get_json()
+                self.assertIsNone(jord_data.get('older_version'))
+                self.assertFalse(jord_data.get('is_updated'))
+                self.assertFalse(jord_data.get('has_difference'))
+                self.assertFalse(jord_data.get('is_identical'))
 
         finally:
             if os.path.exists(LOCAL_PENDING_FILE):

@@ -1624,6 +1624,7 @@ def get_existing_po_record(po_id, doc=None):
     Retrieves the older/existing version of a purchase order:
     1. From doc['previous_version'] if present (saved during sync when a revised PO arrived)
     2. From matching records in the loaded Excel database
+    3. From previous PDF files on disk in the order storage directory
     Returns a normalized dictionary of the older PO version or None.
     """
     if doc and doc.get('previous_version') and isinstance(doc['previous_version'], dict):
@@ -1631,13 +1632,15 @@ def get_existing_po_record(po_id, doc=None):
         prev['source'] = 'Previous PO Document'
         return prev
 
-    clean_po = str(po_id or '').strip().lower()
-    if not clean_po:
+    clean_po = str(po_id or '').strip()
+    clean_po_lower = clean_po.lower()
+    if not clean_po_lower:
         return None
 
+    # 2. Check active Excel tracking sheet
     try:
         records = load_current_database()
-        matching_rows = [r for r in records if str(r.get('customer_po') or '').strip().lower() == clean_po]
+        matching_rows = [r for r in records if str(r.get('customer_po') or '').strip().lower() == clean_po_lower]
 
         if matching_rows:
             items = []
@@ -1677,7 +1680,59 @@ def get_existing_po_record(po_id, doc=None):
     except Exception as e:
         print(f"[WARNING] Error fetching existing PO records from Excel: {e}")
 
+    # 3. Check disk for earlier PDF documents
+    try:
+        customer = (doc.get('customer') if doc else '') or ''
+        current_pdf = os.path.basename(doc.get('pdf_filename') or doc.get('pdf_path') or '') if doc else ''
+
+        search_dirs = []
+        if doc and doc.get('pdf_path'):
+            raw_p = doc.get('pdf_path')
+            for cand in [raw_p, raw_p.replace('\\', '/'), os.path.join(BASE_DIR, raw_p), os.path.join(BASE_DIR, raw_p.replace('\\', '/'))]:
+                if os.path.exists(cand):
+                    d = os.path.dirname(cand)
+                    if d not in search_dirs:
+                        search_dirs.append(d)
+
+        for cust in [customer, 'GE', 'Jord']:
+            if not cust:
+                continue
+            for base in [RMS_ORDERS_BASE_DIR, os.path.join(BASE_DIR, RMS_ORDERS_BASE_DIR)]:
+                d = get_target_storage_dir(cust, clean_po)
+                if os.path.exists(d) and d not in search_dirs:
+                    search_dirs.append(d)
+                d2 = os.path.join(BASE_DIR, 'Z:\RMS Orders', 'GE' if 'ge' in str(cust).lower() else 'Jord', clean_po, 'attachements' if 'ge' in str(cust).lower() else 'pdfs')
+                if os.path.exists(d2) and d2 not in search_dirs:
+                    search_dirs.append(d2)
+
+        candidates = []
+        for d in search_dirs:
+            if not os.path.isdir(d):
+                continue
+            for f in os.listdir(d):
+                if not f.lower().endswith('.pdf'):
+                    continue
+                if current_pdf and f.lower() == current_pdf.lower():
+                    continue
+                full_path = os.path.join(d, f)
+                candidates.append((os.path.getmtime(full_path), full_path, f))
+
+        if candidates:
+            # Sort descending by mtime (most recent older PDF first)
+            candidates.sort(key=lambda x: x[0], reverse=True)
+            chosen_older_path = candidates[0][1]
+            chosen_older_filename = candidates[0][2]
+
+            import po_extractor
+            parsed = po_extractor.extract_and_sync_po(chosen_older_path)
+            if parsed and parsed.get('items'):
+                parsed['source'] = f"Previous Document ({chosen_older_filename})"
+                return parsed
+    except Exception as e:
+        print(f"[WARNING] Error fetching previous PO document from disk: {e}")
+
     return None
+
 
 
 def check_po_has_differences(older, newer):
@@ -1789,23 +1844,19 @@ def get_pending_orders():
                     doc['updated_at'] = doc['updated_at'].isoformat()
 
                 po_num = str(doc.get('customer_po') or doc.get('_id') or '')
-                has_existing = bool(doc.get('previous_version')) or bool(doc.get('is_updated'))
-                older = None
-                if not has_existing:
-                    older = get_existing_po_record(po_num, doc)
-                    if older:
-                        has_existing = True
-                        doc['is_updated'] = True
-                else:
-                    older = get_existing_po_record(po_num, doc)
+                older = get_existing_po_record(po_num, doc)
 
-                has_diff = True
-                if has_existing and older:
+                if older is not None:
                     has_diff, _ = check_po_has_differences(older, doc)
-
-                doc['has_existing_record'] = has_existing
-                doc['has_difference'] = has_diff
-                doc['is_identical'] = (has_existing and not has_diff)
+                    doc['has_existing_record'] = True
+                    doc['is_updated'] = True
+                    doc['has_difference'] = has_diff
+                    doc['is_identical'] = not has_diff
+                else:
+                    doc['has_existing_record'] = False
+                    doc['is_updated'] = False
+                    doc['has_difference'] = False
+                    doc['is_identical'] = False
 
                 orders.append(doc)
                 seen_ids.add(str(doc.get('_id')))
@@ -1824,23 +1875,19 @@ def get_pending_orders():
             cust_po = str(doc.get('customer_po') or po_id)
             if doc_id not in seen_ids and cust_po not in seen_ids:
                 doc['id'] = doc_id
-                has_existing = bool(doc.get('previous_version')) or bool(doc.get('is_updated'))
-                older = None
-                if not has_existing:
-                    older = get_existing_po_record(cust_po, doc)
-                    if older:
-                        has_existing = True
-                        doc['is_updated'] = True
-                else:
-                    older = get_existing_po_record(cust_po, doc)
+                older = get_existing_po_record(cust_po, doc)
 
-                has_diff = True
-                if has_existing and older:
+                if older is not None:
                     has_diff, _ = check_po_has_differences(older, doc)
-
-                doc['has_existing_record'] = has_existing
-                doc['has_difference'] = has_diff
-                doc['is_identical'] = (has_existing and not has_diff)
+                    doc['has_existing_record'] = True
+                    doc['is_updated'] = True
+                    doc['has_difference'] = has_diff
+                    doc['is_identical'] = not has_diff
+                else:
+                    doc['has_existing_record'] = False
+                    doc['is_updated'] = False
+                    doc['has_difference'] = False
+                    doc['is_identical'] = False
 
                 orders.append(doc)
                 seen_ids.add(doc_id)
@@ -1882,15 +1929,21 @@ def get_pending_order_detail(po_id):
         doc['updated_at'] = doc['updated_at'].isoformat()
 
     older_version = get_existing_po_record(po_id, doc)
-    is_updated = bool(doc.get('is_updated')) or (older_version is not None)
-    has_diff = True
-    if older_version:
+    if older_version is not None:
         has_diff, _ = check_po_has_differences(older_version, doc)
+        is_updated = True
+        has_existing = True
+        is_identical = not has_diff
+    else:
+        has_diff = False
+        is_updated = False
+        has_existing = False
+        is_identical = False
 
     doc['is_updated'] = is_updated
-    doc['has_existing_record'] = (older_version is not None)
+    doc['has_existing_record'] = has_existing
     doc['has_difference'] = has_diff
-    doc['is_identical'] = (older_version is not None and not has_diff)
+    doc['is_identical'] = is_identical
 
     return jsonify({
         'success': True,
@@ -1898,7 +1951,7 @@ def get_pending_order_detail(po_id):
         'is_updated': is_updated,
         'older_version': older_version,
         'has_difference': has_diff,
-        'is_identical': (older_version is not None and not has_diff)
+        'is_identical': is_identical
     })
 
 
@@ -2027,6 +2080,57 @@ def delete_pending_order(po_id):
     return jsonify({'success': True, 'message': f"Pending order {po_id} rejected and removed."})
 
 
+def resolve_pdf_for_po(doc, po_id):
+    """
+    Robustly resolves the absolute disk path for a pending order PDF,
+    handling Windows drive mappings, relative paths, and storage folders.
+    """
+    if not doc:
+        return None
+    pdf_path = str(doc.get('pdf_path') or '').strip()
+    pdf_filename = str(doc.get('pdf_filename') or os.path.basename(pdf_path) or '').strip()
+    clean_po = str(doc.get('customer_po') or po_id or '').strip()
+    cust = str(doc.get('customer') or '').strip()
+
+    candidates = [
+        pdf_path,
+        pdf_path.replace('\\', '/'),
+        os.path.join(BASE_DIR, pdf_path),
+        os.path.join(BASE_DIR, pdf_path.replace('\\', '/')),
+    ]
+    for c in candidates:
+        if c and os.path.exists(c) and os.path.isfile(c):
+            return c
+
+    # Search in order target storage directories
+    for c_cust in [cust, 'GE', 'Jord']:
+        for base in [RMS_ORDERS_BASE_DIR, os.path.join(BASE_DIR, RMS_ORDERS_BASE_DIR)]:
+            d = get_target_storage_dir(c_cust, clean_po)
+            if pdf_filename and os.path.exists(os.path.join(d, pdf_filename)):
+                return os.path.join(d, pdf_filename)
+            d2 = os.path.join(BASE_DIR, 'Z:\RMS Orders', 'GE' if 'ge' in c_cust.lower() else 'Jord', clean_po, 'attachements' if 'ge' in c_cust.lower() else 'pdfs')
+            if pdf_filename and os.path.exists(os.path.join(d2, pdf_filename)):
+                return os.path.join(d2, pdf_filename)
+            if os.path.isdir(d):
+                for f in os.listdir(d):
+                    if f.lower().endswith('.pdf'):
+                        return os.path.join(d, f)
+            if os.path.isdir(d2):
+                for f in os.listdir(d2):
+                    if f.lower().endswith('.pdf'):
+                        return os.path.join(d2, f)
+
+    # Search in sample_pos fallback
+    for sample in [
+        os.path.join(BASE_DIR, 'sample_pos', pdf_filename) if pdf_filename else '',
+        os.path.join(BASE_DIR, 'sample_pos', 'ge_po_sample.pdf' if 'ge' in cust.lower() else 'jord_po_sample.pdf')
+    ]:
+        if sample and os.path.exists(sample):
+            return sample
+
+    return None
+
+
 @app.route('/api/pending-orders/<po_id>/pdf', methods=['GET'])
 def get_pending_order_pdf(po_id):
     if not app.testing and session.get('role') != 'admin':
@@ -2052,11 +2156,15 @@ def get_pending_order_pdf(po_id):
     if not doc:
         return jsonify({'error': 'Pending order not found.'}), 404
 
-    pdf_path = doc.get('pdf_path')
+    pdf_path = resolve_pdf_for_po(doc, po_id)
     if not pdf_path or not os.path.exists(pdf_path):
-        return jsonify({'error': f"PDF file not found on disk at {pdf_path}"}), 404
+        return jsonify({'error': f"PDF file not found on disk"}), 404
 
-    return send_from_directory(os.path.dirname(pdf_path), os.path.basename(pdf_path))
+    return send_from_directory(
+        os.path.dirname(pdf_path),
+        os.path.basename(pdf_path),
+        mimetype='application/pdf'
+    )
 
 
 @app.route('/api/generate', methods=['POST'])

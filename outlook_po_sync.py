@@ -300,10 +300,9 @@ def process_po_pdf(pdf_path, email_metadata=None, base_storage_dir=None, db=None
         print(f"[INFO] Fallback directory used: {target_folder}")
 
     filename = os.path.basename(pdf_path)
-    dest_path = os.path.join(target_folder, filename)
-
-    # Check if this exact file or PO already exists
-    already_on_disk = os.path.exists(dest_path)
+    original_dest = os.path.join(target_folder, filename)
+    already_on_disk = os.path.exists(original_dest)
+    dest_path = original_dest
     if already_on_disk:
         timestamp_str = datetime.now().strftime("%Y%m%d_%H%M%S")
         base_name, ext = os.path.splitext(filename)
@@ -347,8 +346,27 @@ def process_po_pdf(pdf_path, email_metadata=None, base_storage_dir=None, db=None
             'pdf_path': existing_record.get('pdf_path'),
             'updated_at': str(existing_record.get('updated_at') or '')
         }
+    elif already_on_disk and os.path.exists(original_dest):
+        try:
+            prev_extracted = extract_and_sync_po(original_dest)
+            if prev_extracted and prev_extracted.get('items'):
+                previous_version = {
+                    'customer': prev_extracted.get('customer') or customer,
+                    'customer_po': prev_extracted.get('customer_po') or po_num,
+                    'received_date': prev_extracted.get('received_date') or '',
+                    'need_by_date': prev_extracted.get('need_by_date') or '',
+                    'customer_contact': prev_extracted.get('customer_contact') or '',
+                    'ship_to': prev_extracted.get('ship_to') or '',
+                    'notes': prev_extracted.get('notes') or '',
+                    'items': prev_extracted.get('items', []),
+                    'pdf_filename': os.path.basename(original_dest),
+                    'pdf_path': original_dest,
+                    'updated_at': str(datetime.fromtimestamp(os.path.getmtime(original_dest)))
+                }
+        except Exception as e:
+            print(f"[WARNING] Could not parse existing disk file as previous_version: {e}")
 
-    is_update = already_on_disk or (existing_record is not None)
+    is_update = (previous_version is not None) or (existing_record is not None)
     now = datetime.now(timezone.utc)
 
     record = {
