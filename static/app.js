@@ -590,6 +590,7 @@ const shippingCapturesPath = document.getElementById('shipping_captures_path');
 // Initialize App
 window.addEventListener('DOMContentLoaded', () => {
     checkAuthStatus();
+    initWarehouseNotifications();
     
     // Bind Event Listeners
     searchInput.addEventListener('input', handleSearch);
@@ -1133,6 +1134,26 @@ function checkAuthStatus() {
                         tabOrderEntry.classList.add('hidden');
                     }
                 }
+
+                // Show/hide Orders to Receive notification for warehouse user ONLY
+                const notifWrapper = document.getElementById('warehouse-notif-wrapper');
+                const receivingTabBadge = document.getElementById('receiving-tab-badge');
+                const isWarehouseUser = (currentUsername.toLowerCase() === 'warehouse');
+
+                if (notifWrapper) {
+                    if (isWarehouseUser) {
+                        notifWrapper.classList.remove('hidden');
+                        loadWarehouseNotifications();
+                    } else {
+                        notifWrapper.classList.add('hidden');
+                        const notifPopup = document.getElementById('warehouse-notif-popup');
+                        if (notifPopup) notifPopup.classList.add('hidden');
+                    }
+                }
+
+                if (receivingTabBadge && !isWarehouseUser) {
+                    receivingTabBadge.classList.add('hidden');
+                }
                 
                 // Initialize database and files load
                 loadDatabase();
@@ -1155,6 +1176,11 @@ function checkAuthStatus() {
                 
                 const btnLogout = document.getElementById('btn-logout');
                 if (btnLogout) btnLogout.classList.add('hidden');
+
+                const notifWrapper = document.getElementById('warehouse-notif-wrapper');
+                if (notifWrapper) notifWrapper.classList.add('hidden');
+                const receivingTabBadge = document.getElementById('receiving-tab-badge');
+                if (receivingTabBadge) receivingTabBadge.classList.add('hidden');
             }
         })
         .catch(err => {
@@ -3537,6 +3563,7 @@ function handleOrderEntrySubmit(e) {
                     if (recordsCount) recordsCount.textContent = `${records.length} records loaded`;
                     renderTable();
                     renderReceivingTable();
+                    loadWarehouseNotifications();
                     
                     // Switch back to Dashboard page
                     const tabDashboard = document.getElementById('tab-dashboard');
@@ -5745,18 +5772,18 @@ function loadPendingOrders(showFeedback = false) {
                 if (isExistingOrUpdated && hasDiff) {
                     actionButtonsHtml = `
                         <button type="button" class="btn-action-diff" data-po="${escapeHtml(poId)}">🔍 Review Difference</button>
-                        <button type="button" class="btn-action-delete" data-po="${escapeHtml(poId)}" style="margin-left: 6px;">🗑️ Delete</button>
+                        <button type="button" class="btn-action-delete" data-po="${escapeHtml(poId)}">🗑️ Delete</button>
                     `;
                 } else if (isExistingOrUpdated && !hasDiff) {
                     actionButtonsHtml = `
                         <button type="button" class="btn-action-view" data-po="${escapeHtml(poId)}">👁️ View Details</button>
-                        <button type="button" class="btn-action-accept" data-po="${escapeHtml(poId)}" style="margin-left: 6px;">✅ Accept</button>
-                        <button type="button" class="btn-action-delete" data-po="${escapeHtml(poId)}" style="margin-left: 6px;">🗑️ Delete</button>
+                        <button type="button" class="btn-action-accept" data-po="${escapeHtml(poId)}">✅ Accept</button>
+                        <button type="button" class="btn-action-delete" data-po="${escapeHtml(poId)}">🗑️ Delete</button>
                     `;
                 } else {
                     actionButtonsHtml = `
-                        <button type="button" class="btn-action-verify" data-po="${escapeHtml(poId)}" style="background: #2563eb; color: #fff; border: 1px solid #1d4ed8; padding: 5px 12px; border-radius: 6px; font-size: 12px; font-weight: 700; cursor: pointer; display: inline-flex; align-items: center; gap: 5px; box-shadow: 0 1px 2px rgba(37,99,235,0.2);">🔍 Verify & Accept</button>
-                        <button type="button" class="btn-action-delete" data-po="${escapeHtml(poId)}" style="margin-left: 6px;">🗑️ Delete</button>
+                        <button type="button" class="btn-action-verify" data-po="${escapeHtml(poId)}">🔍 Verify & Accept</button>
+                        <button type="button" class="btn-action-delete" data-po="${escapeHtml(poId)}">🗑️ Delete</button>
                     `;
                 }
 
@@ -5768,7 +5795,7 @@ function loadPendingOrders(showFeedback = false) {
                     <td style="text-align: center;"><span style="font-weight: 600;">${itemsCount}</span> item${itemsCount === 1 ? '' : 's'}</td>
                     <td>${statusBadge}</td>
                     <td style="text-align: right; white-space: nowrap;">
-                        ${actionButtonsHtml}
+                        <div class="pending-actions-cell">${actionButtonsHtml}</div>
                     </td>
                 `;
 
@@ -6379,6 +6406,7 @@ function handleAcceptPendingOrder(poId, isUpdated = false) {
         if (modal) modal.classList.add('hidden');
         loadDatabase();
         loadPendingOrders();
+        loadWarehouseNotifications();
     })
     .catch(err => {
         console.error("Error accepting pending order:", err);
@@ -6414,6 +6442,234 @@ function handleDeletePendingOrder(poId) {
         showToast("Delete Failed", err.message, null, true);
     });
 }
+
+
+// ==============================================================================
+// WAREHOUSE NOTIFICATIONS & ORDERS TO RECEIVE
+// ==============================================================================
+let warehouseNotifications = [];
+let notifPollInterval = null;
+
+function initWarehouseNotifications() {
+    const btnNotif = document.getElementById('btn-warehouse-notifs');
+    const popup = document.getElementById('warehouse-notif-popup');
+    const btnMarkAll = document.getElementById('btn-mark-all-notifs');
+    const btnRefresh = document.getElementById('btn-refresh-notifs');
+    const notifList = document.getElementById('warehouse-notif-list');
+
+    if (!btnNotif || !popup) return;
+
+    // Toggle dropdown popup
+    btnNotif.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (!currentUsername || currentUsername.toLowerCase() !== 'warehouse') {
+            popup.classList.add('hidden');
+            btnNotif.classList.remove('active');
+            return;
+        }
+        const isHidden = popup.classList.contains('hidden');
+        if (isHidden) {
+            popup.classList.remove('hidden');
+            btnNotif.classList.add('active');
+            loadWarehouseNotifications();
+        } else {
+            popup.classList.add('hidden');
+            btnNotif.classList.remove('active');
+        }
+    });
+
+    // Close on click outside
+    document.addEventListener('click', (e) => {
+        const wrapper = document.getElementById('warehouse-notif-wrapper');
+        if (wrapper && !wrapper.contains(e.target)) {
+            popup.classList.add('hidden');
+            btnNotif.classList.remove('active');
+        }
+    });
+
+    // Prevent closing when clicking inside popup
+    popup.addEventListener('click', (e) => {
+        e.stopPropagation();
+    });
+
+    // Mark all read
+    if (btnMarkAll) {
+        btnMarkAll.addEventListener('click', () => {
+            fetch('/api/warehouse/notifications/mark-all-read', { method: 'POST' })
+                .then(res => res.json())
+                .then(data => {
+                    if (data.success) {
+                        loadWarehouseNotifications();
+                    }
+                })
+                .catch(err => console.error("Error marking all read:", err));
+        });
+    }
+
+    // Refresh notifications
+    if (btnRefresh) {
+        btnRefresh.addEventListener('click', () => {
+            btnRefresh.style.transform = 'rotate(180deg)';
+            setTimeout(() => { btnRefresh.style.transform = ''; }, 300);
+            loadWarehouseNotifications();
+        });
+    }
+
+    // Delegate click on [Print Items] buttons
+    if (notifList) {
+        notifList.addEventListener('click', (e) => {
+            const printBtn = e.target.closest('.btn-print-items');
+            if (printBtn) {
+                const notifId = printBtn.getAttribute('data-notif-id');
+                if (notifId) {
+                    handlePrintWarehouseItems(notifId);
+                }
+            }
+        });
+    }
+
+    // Start background polling every 20 seconds
+    if (!notifPollInterval) {
+        notifPollInterval = setInterval(() => {
+            if (currentUsername && currentUsername.toLowerCase() === 'warehouse') {
+                loadWarehouseNotifications();
+            }
+        }, 20000);
+    }
+}
+
+function loadWarehouseNotifications() {
+    const isWarehouseUser = (currentUsername && currentUsername.toLowerCase() === 'warehouse');
+    const notifWrapper = document.getElementById('warehouse-notif-wrapper');
+    const tabBadge = document.getElementById('receiving-tab-badge');
+
+    if (!isWarehouseUser) {
+        if (notifWrapper) notifWrapper.classList.add('hidden');
+        if (tabBadge) tabBadge.classList.add('hidden');
+        const notifPopup = document.getElementById('warehouse-notif-popup');
+        if (notifPopup) notifPopup.classList.add('hidden');
+        return;
+    }
+
+    if (notifWrapper) notifWrapper.classList.remove('hidden');
+
+    fetch('/api/warehouse/notifications')
+        .then(res => {
+            if (!res.ok) return null;
+            return res.json();
+        })
+        .then(data => {
+            if (!data || !data.success) return;
+            warehouseNotifications = data.notifications || [];
+            renderWarehouseNotifications(warehouseNotifications, data.unread_count || 0);
+        })
+        .catch(err => {
+            console.warn("Could not load warehouse notifications:", err);
+        });
+}
+
+function renderWarehouseNotifications(notifs, unreadCount) {
+    const badge = document.getElementById('notif-badge-count');
+    const tabBadge = document.getElementById('receiving-tab-badge');
+    const popupBadge = document.getElementById('notif-popup-count-badge');
+    const listEl = document.getElementById('warehouse-notif-list');
+
+    // Update Header Badge
+    if (badge) {
+        if (unreadCount > 0) {
+            badge.textContent = unreadCount > 99 ? '99+' : unreadCount;
+            badge.classList.remove('hidden');
+        } else {
+            badge.classList.add('hidden');
+        }
+    }
+
+    // Update Receiving Tab Badge
+    if (tabBadge) {
+        if (unreadCount > 0) {
+            tabBadge.textContent = unreadCount;
+            tabBadge.classList.remove('hidden');
+        } else {
+            tabBadge.classList.add('hidden');
+        }
+    }
+
+    // Update Popup Header Pill
+    if (popupBadge) {
+        popupBadge.textContent = unreadCount > 0 ? `${unreadCount} New` : 'All Caught Up';
+        popupBadge.style.background = unreadCount > 0 ? '#dbeafe' : '#f1f5f9';
+        popupBadge.style.color = unreadCount > 0 ? '#1d4ed8' : '#64748b';
+    }
+
+    if (!listEl) return;
+
+    if (!notifs || notifs.length === 0) {
+        listEl.innerHTML = `
+            <div class="notif-empty-state">
+                <span class="notif-empty-icon">📭</span>
+                <p style="margin: 0; font-weight: 600; color: #334155;">No orders to receive</p>
+                <small style="color: #94a3b8; font-size: 11.5px;">New orders accepted by admin will appear here automatically.</small>
+            </div>
+        `;
+        return;
+    }
+
+    listEl.innerHTML = '';
+    notifs.forEach(item => {
+        const card = document.createElement('div');
+        card.className = `notif-card ${item.read ? 'read' : 'unread'}`;
+        
+        const customerDisplay = item.customer || 'Unknown';
+        const poDisplay = item.customer_po || '-';
+        const itemsCount = item.items_count || 1;
+        const timeDisplay = item.time_str || '';
+
+        card.innerHTML = `
+            <div class="notif-card-info">
+                <div class="notif-title-row">
+                    <span class="notif-indicator"></span>
+                    <span class="notif-title">New Order by ${escapeHtml(customerDisplay)}</span>
+                </div>
+                <div class="notif-meta-row">
+                    <span class="notif-po-pill">PO: ${escapeHtml(poDisplay)}</span>
+                    <span class="notif-count-pill">${itemsCount} item${itemsCount === 1 ? '' : 's'}</span>
+                </div>
+                <div class="notif-time-row">
+                    <span class="notif-time">${escapeHtml(timeDisplay)}</span>
+                </div>
+            </div>
+            <div class="notif-card-action">
+                <button type="button" class="btn-print-items" data-notif-id="${escapeHtml(item.id)}" title="Print Warehouse Checklist (No Price)">
+                    🖨️ Print Items
+                </button>
+            </div>
+        `;
+        listEl.appendChild(card);
+    });
+}
+
+function handlePrintWarehouseItems(notifId) {
+    if (!notifId) return;
+
+    // Immediately open PDF in new browser tab for preview/printing
+    const pdfUrl = `/api/warehouse/orders/${encodeURIComponent(notifId)}/print-items`;
+    window.open(pdfUrl, '_blank');
+
+    // Mark as read in backend and update UI
+    fetch(`/api/warehouse/notifications/${encodeURIComponent(notifId)}/read`, { method: 'POST' })
+        .then(res => res.json())
+        .then(data => {
+            if (data.success) {
+                // Update local status
+                const found = warehouseNotifications.find(n => n.id === notifId);
+                if (found) found.read = true;
+                const unread = warehouseNotifications.filter(n => !n.read).length;
+                renderWarehouseNotifications(warehouseNotifications, unread);
+            }
+        })
+        .catch(err => console.error("Error marking notification read:", err));
+}
+
 
 
 

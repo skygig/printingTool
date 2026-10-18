@@ -10,7 +10,7 @@
       href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700;800&family=Plus+Jakarta+Sans:wght@300;400;500;600;700&display=swap"
       rel="stylesheet"
     />
-    <link rel="stylesheet" href="style.css" />
+    <link rel="stylesheet" href="style.css?v=2.3" />
   </head>
   <body>
     <script>
@@ -31,6 +31,47 @@
             <span class="user-icon">👤</span>
             <span id="user-display-name">Loading...</span>
           </div>
+
+          <!-- Orders to Receive Notification Dropdown Component -->
+          <div class="notif-wrapper hidden" id="warehouse-notif-wrapper">
+            <button
+              type="button"
+              id="btn-warehouse-notifs"
+              class="btn-header-notif"
+              title="Orders to Receive"
+              aria-label="Orders to Receive Notifications"
+            >
+              <span class="notif-bell-icon">🔔</span>
+              <span class="notif-btn-label">Orders to Receive</span>
+              <span id="notif-badge-count" class="notif-badge-count hidden">0</span>
+            </button>
+
+            <!-- Floating Notification Dropdown / Popup -->
+            <div id="warehouse-notif-popup" class="warehouse-notif-popup hidden">
+              <div class="notif-popup-header">
+                <div class="notif-popup-title-box">
+                  <span class="notif-popup-icon">📥</span>
+                  <div class="notif-popup-titles">
+                    <h4>Notification:</h4>
+                    <span id="notif-popup-count-badge" class="notif-pill-badge">0 New</span>
+                  </div>
+                </div>
+                <div class="notif-popup-actions">
+                  <button type="button" id="btn-mark-all-notifs" class="btn-notif-action-text" title="Mark all as read">Mark all read</button>
+                  <button type="button" id="btn-refresh-notifs" class="btn-notif-action-icon" title="Refresh notifications">🔄</button>
+                </div>
+              </div>
+
+              <div id="warehouse-notif-list" class="notif-popup-list">
+                <!-- Dynamically populated notification rows -->
+              </div>
+
+              <div class="notif-popup-footer">
+                <span class="notif-footer-hint">Click <b>Print Items</b> to generate checklist PDF without prices</span>
+              </div>
+            </div>
+          </div>
+
           <button
             id="btn-help-nav"
             class="btn-help-nav"
@@ -185,9 +226,11 @@
               border-radius: 14px;
               display: inline-flex;
               align-items: center;
+              gap: 7px;
             "
           >
             <span class="tab-icon">📥</span> Receiving
+            <span id="receiving-tab-badge" class="tab-notif-pill hidden">0</span>
           </button>
           <button
             id="tab-order-entry"
@@ -1116,7 +1159,7 @@
                     <th style="padding: 10px 12px; text-align: left;">Need by Date</th>
                     <th style="padding: 10px 12px; text-align: center;">Items</th>
                     <th style="padding: 10px 12px; text-align: left;">Status / Revision</th>
-                    <th style="padding: 10px 12px; text-align: right; min-width: 260px;">Actions</th>
+                    <th style="padding: 10px 12px; text-align: right; min-width: 310px;">Actions</th>
                   </tr>
                 </thead>
                 <tbody id="pending-orders-tbody">
@@ -1960,6 +2003,6 @@
       </div>
     </div>
 
-    <script src="app.js"></script>
+    <script src="app.js?v=2.3"></script>
   </body>
 </html>

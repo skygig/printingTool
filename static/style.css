@@ -3178,77 +3178,161 @@ body.light-theme .btn-copy-cred:hover {
     background: #f8fafc;
 }
 
-.btn-action-view {
-    background: #f1f5f9;
-    color: #334155;
-    border: 1px solid #cbd5e1;
-    padding: 5px 10px;
-    border-radius: 6px;
-    font-size: 12px;
-    font-weight: 600;
+.pending-actions-cell {
+    display: inline-flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+    flex-wrap: nowrap;
+}
+
+.btn-action-view,
+.btn-action-accept,
+.btn-action-delete,
+.btn-action-diff,
+.btn-action-verify {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 7px 13px;
+    font-size: 13.5px;
+    font-weight: 650;
+    line-height: 1.25;
+    border-radius: 8px;
     cursor: pointer;
-    transition: all 0.15s ease;
+    user-select: none;
+    white-space: nowrap;
+    text-decoration: none;
+    transition: all 0.16s cubic-bezier(0.4, 0, 0.2, 1);
+    vertical-align: middle;
+}
+
+/* View Details (Refined Neutral 3D Button) */
+.btn-action-view {
+    background: linear-gradient(180deg, #ffffff 0%, #f1f5f9 100%);
+    color: #1e293b;
+    border: 1px solid #cbd5e1;
+    border-bottom: 2px solid #94a3b8;
+    box-shadow: 0 2px 4px rgba(15, 23, 42, 0.08), 0 1px 2px rgba(0, 0, 0, 0.04), inset 0 1px 0 rgba(255, 255, 255, 0.95);
 }
 
 .btn-action-view:hover {
-    background: #e2e8f0;
+    background: linear-gradient(180deg, #f8fafc 0%, #e2e8f0 100%);
     color: #0f172a;
+    border-color: #94a3b8;
+    border-bottom: 2px solid #64748b;
+    box-shadow: 0 4px 8px rgba(15, 23, 42, 0.12), 0 1px 3px rgba(0, 0, 0, 0.06), inset 0 1px 0 #ffffff;
+    transform: translateY(-1.5px);
 }
 
+.btn-action-view:active {
+    background: #e2e8f0;
+    border-bottom: 1px solid #94a3b8;
+    box-shadow: inset 0 2px 4px rgba(15, 23, 42, 0.12);
+    transform: translateY(1px);
+}
+
+/* Accept (Vivid Emerald 3D Button) */
 .btn-action-accept {
-    background: #10b981;
-    color: #ffffff;
-    border: none;
-    padding: 5px 12px;
-    border-radius: 6px;
-    font-size: 12px;
-    font-weight: 600;
-    cursor: pointer;
-    transition: all 0.15s ease;
+    background: linear-gradient(180deg, #10b981 0%, #059669 100%);
+    color: #ffffff !important;
+    border: 1px solid #059669;
+    border-bottom: 2px solid #047857;
+    box-shadow: 0 2px 5px rgba(16, 185, 129, 0.3), 0 1px 2px rgba(0, 0, 0, 0.1), inset 0 1px 0 rgba(255, 255, 255, 0.28);
+    text-shadow: 0 -1px 0 rgba(0, 0, 0, 0.2);
 }
 
 .btn-action-accept:hover {
+    background: linear-gradient(180deg, #34d399 0%, #059669 100%);
+    border-color: #047857;
+    border-bottom: 2px solid #065f46;
+    box-shadow: 0 5px 12px rgba(16, 185, 129, 0.42), 0 2px 4px rgba(0, 0, 0, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.38);
+    transform: translateY(-1.5px);
+}
+
+.btn-action-accept:active {
     background: #059669;
+    border-bottom: 1px solid #047857;
+    box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.25);
+    transform: translateY(1px);
 }
 
-.btn-action-delete {
-    background: #fee2e2;
-    color: #dc2626;
-    border: 1px solid #fecaca;
-    padding: 5px 10px;
-    border-radius: 6px;
-    font-size: 12px;
-    font-weight: 600;
-    cursor: pointer;
-    transition: all 0.15s ease;
-}
-
-.btn-action-delete:hover {
-    background: #ef4444;
-    color: #ffffff;
-    border-color: #ef4444;
-}
-
+/* Review Difference (Vibrant Amber 3D Button) */
 .btn-action-diff {
-    background: #fffbeb;
-    color: #92400e;
-    border: 1px solid #fcd34d;
-    padding: 5px 12px;
-    border-radius: 6px;
-    font-size: 12px;
-    font-weight: 700;
-    cursor: pointer;
-    transition: all 0.15s ease;
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
+    background: linear-gradient(180deg, #f59e0b 0%, #d97706 100%);
+    color: #ffffff !important;
+    border: 1px solid #d97706;
+    border-bottom: 2px solid #b45309;
+    box-shadow: 0 2px 5px rgba(217, 119, 6, 0.32), 0 1px 2px rgba(0, 0, 0, 0.1), inset 0 1px 0 rgba(255, 255, 255, 0.3);
+    text-shadow: 0 -1px 0 rgba(0, 0, 0, 0.2);
 }
 
 .btn-action-diff:hover {
-    background: #fde68a;
-    color: #78350f;
-    border-color: #f59e0b;
-    box-shadow: 0 2px 4px rgba(245, 158, 11, 0.15);
+    background: linear-gradient(180deg, #fbbf24 0%, #d97706 100%);
+    border-color: #b45309;
+    border-bottom: 2px solid #92400e;
+    box-shadow: 0 5px 12px rgba(217, 119, 6, 0.45), 0 2px 4px rgba(0, 0, 0, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.4);
+    transform: translateY(-1.5px);
+}
+
+.btn-action-diff:active {
+    background: #d97706;
+    border-bottom: 1px solid #b45309;
+    box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.25);
+    transform: translateY(1px);
+}
+
+/* Verify & Accept (Royal Blue 3D Button) */
+.btn-action-verify {
+    background: linear-gradient(180deg, #3b82f6 0%, #2563eb 100%) !important;
+    color: #ffffff !important;
+    border: 1px solid #2563eb !important;
+    border-bottom: 2px solid #1d4ed8 !important;
+    box-shadow: 0 2px 5px rgba(37, 99, 235, 0.32), 0 1px 2px rgba(0, 0, 0, 0.1), inset 0 1px 0 rgba(255, 255, 255, 0.3) !important;
+    text-shadow: 0 -1px 0 rgba(0, 0, 0, 0.2);
+}
+
+.btn-action-verify:hover {
+    background: linear-gradient(180deg, #60a5fa 0%, #2563eb 100%) !important;
+    border-color: #1d4ed8 !important;
+    border-bottom: 2px solid #1e40af !important;
+    box-shadow: 0 5px 12px rgba(37, 99, 235, 0.45), 0 2px 4px rgba(0, 0, 0, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.4) !important;
+    transform: translateY(-1.5px);
+}
+
+.btn-action-verify:active {
+    background: #2563eb !important;
+    border-bottom: 1px solid #1d4ed8 !important;
+    box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.25) !important;
+    transform: translateY(1px);
+}
+
+/* Delete (Tactile Destructive Button) */
+.btn-action-delete {
+    background: linear-gradient(180deg, #ffffff 0%, #fee2e2 100%);
+    color: #dc2626 !important;
+    border: 1px solid #fca5a5;
+    border-bottom: 2px solid #f87171;
+    box-shadow: 0 2px 4px rgba(220, 38, 38, 0.12), 0 1px 2px rgba(0, 0, 0, 0.04), inset 0 1px 0 rgba(255, 255, 255, 0.95);
+}
+
+.btn-action-delete:hover {
+    background: linear-gradient(180deg, #ef4444 0%, #dc2626 100%);
+    color: #ffffff !important;
+    border: 1px solid #dc2626;
+    border-bottom: 2px solid #b91c1c;
+    box-shadow: 0 5px 12px rgba(220, 38, 38, 0.4), 0 2px 4px rgba(0, 0, 0, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.35);
+    text-shadow: 0 -1px 0 rgba(0, 0, 0, 0.2);
+    transform: translateY(-1.5px);
+}
+
+.btn-action-delete:active {
+    background: #dc2626;
+    color: #ffffff !important;
+    border-bottom: 1px solid #b91c1c;
+    box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.3);
+    transform: translateY(1px);
 }
 
 /* GitHub-Style PO Revision Diff Styles */
@@ -3383,26 +3467,7 @@ body.light-theme .btn-copy-cred:hover {
     }
 }
 
-.btn-action-verify {
-    background: #2563eb !important;
-    color: #ffffff !important;
-    border: 1px solid #1d4ed8 !important;
-    padding: 5px 12px;
-    border-radius: 6px;
-    font-size: 12px;
-    font-weight: 700;
-    cursor: pointer;
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    box-shadow: 0 1px 2px rgba(37, 99, 235, 0.2);
-    transition: all 0.2s ease;
-}
 
-.btn-action-verify:hover {
-    background: #1d4ed8 !important;
-    box-shadow: 0 2px 4px rgba(37, 99, 235, 0.35);
-}
 
 #modal-verify-label:hover {
     border-color: #94a3b8 !important;
@@ -3411,4 +3476,378 @@ body.light-theme .btn-copy-cred:hover {
 #modal-verify-label input:checked ~ #modal-verify-text {
     color: #166534 !important;
 }
+
+/* ==========================================================================
+   Warehouse Notifications & Orders to Receive Dropdown Styles
+   ========================================================================== */
+.notif-wrapper {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+}
+
+.btn-header-notif {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    background: rgba(37, 99, 235, 0.12);
+    color: #3b82f6;
+    border: 1px solid rgba(59, 130, 246, 0.25);
+    border-radius: 10px;
+    padding: 7px 14px;
+    font-size: 13px;
+    font-weight: 650;
+    cursor: pointer;
+    transition: all 0.2s ease;
+    position: relative;
+    user-select: none;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05);
+}
+
+.btn-header-notif:hover {
+    background: rgba(37, 99, 235, 0.22);
+    border-color: #3b82f6;
+    box-shadow: 0 4px 12px rgba(37, 99, 235, 0.25);
+    transform: translateY(-1px);
+}
+
+.btn-header-notif.active {
+    background: rgba(37, 99, 235, 0.28);
+    border-color: #2563eb;
+    box-shadow: 0 0 14px rgba(37, 99, 235, 0.35);
+}
+
+body.light-theme .btn-header-notif {
+    background: #eff6ff;
+    color: #1d4ed8;
+    border-color: #bfdbfe;
+}
+
+body.light-theme .btn-header-notif:hover {
+    background: #dbeafe;
+    border-color: #3b82f6;
+    color: #1e40af;
+}
+
+.notif-bell-icon {
+    font-size: 15px;
+    display: inline-block;
+}
+
+.notif-btn-label {
+    font-size: 13px;
+    font-weight: 650;
+}
+
+.notif-badge-count {
+    position: absolute;
+    top: -6px;
+    right: -6px;
+    background: #ef4444;
+    color: #ffffff;
+    font-size: 10.5px;
+    font-weight: 800;
+    min-width: 19px;
+    height: 19px;
+    padding: 0 5px;
+    border-radius: 10px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    box-shadow: 0 2px 6px rgba(239, 68, 68, 0.5);
+    border: 2px solid #ffffff;
+    animation: notifPulse 2.2s infinite;
+}
+
+@keyframes notifPulse {
+    0% { transform: scale(1); }
+    50% { transform: scale(1.12); }
+    100% { transform: scale(1); }
+}
+
+.tab-notif-pill {
+    background: #ef4444;
+    color: #ffffff;
+    font-size: 11px;
+    font-weight: 750;
+    padding: 1px 7px;
+    border-radius: 10px;
+    box-shadow: 0 1px 3px rgba(239, 68, 68, 0.3);
+}
+
+/* Floating Notification Dropdown */
+.warehouse-notif-popup {
+    position: absolute;
+    top: calc(100% + 10px);
+    right: 0;
+    width: 440px;
+    max-width: calc(100vw - 32px);
+    background: #ffffff;
+    color: #0f172a;
+    border: 1px solid #cbd5e1;
+    border-radius: 16px;
+    box-shadow: 0 18px 45px -8px rgba(15, 23, 42, 0.25), 0 0 0 1px rgba(0, 0, 0, 0.05);
+    z-index: 1200;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    animation: notifSlideDown 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@keyframes notifSlideDown {
+    from {
+        opacity: 0;
+        transform: translateY(-8px) scale(0.98);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0) scale(1);
+    }
+}
+
+.notif-popup-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 14px 18px;
+    border-bottom: 1px solid #e2e8f0;
+    background: #f8fafc;
+}
+
+.notif-popup-title-box {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+}
+
+.notif-popup-icon {
+    font-size: 18px;
+}
+
+.notif-popup-titles {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.notif-popup-titles h4 {
+    margin: 0;
+    font-size: 14.5px;
+    font-weight: 750;
+    color: #0f172a;
+    letter-spacing: -0.01em;
+}
+
+.notif-pill-badge {
+    background: #dbeafe;
+    color: #1d4ed8;
+    font-size: 11px;
+    font-weight: 700;
+    padding: 2px 8px;
+    border-radius: 12px;
+}
+
+.notif-popup-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.btn-notif-action-text {
+    background: none;
+    border: none;
+    color: #2563eb;
+    font-size: 11.5px;
+    font-weight: 650;
+    cursor: pointer;
+    padding: 3px 6px;
+    border-radius: 6px;
+    transition: background 0.15s ease;
+}
+
+.btn-notif-action-text:hover {
+    background: #e2e8f0;
+    text-decoration: underline;
+}
+
+.btn-notif-action-icon {
+    background: #ffffff;
+    border: 1px solid #cbd5e1;
+    border-radius: 6px;
+    width: 26px;
+    height: 26px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    font-size: 11px;
+    transition: all 0.15s ease;
+}
+
+.btn-notif-action-icon:hover {
+    background: #f1f5f9;
+    border-color: #94a3b8;
+}
+
+.notif-popup-list {
+    max-height: 380px;
+    overflow-y: auto;
+    padding: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    background: #f8fafc;
+}
+
+/* Individual Notification Card */
+.notif-card {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 12px 14px;
+    border-radius: 12px;
+    border: 1px solid #e2e8f0;
+    background: #ffffff;
+    transition: all 0.18s cubic-bezier(0.4, 0, 0.2, 1);
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
+}
+
+.notif-card:hover {
+    transform: translateY(-1px);
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08);
+    border-color: #cbd5e1;
+}
+
+.notif-card.unread {
+    background: #f0f7ff;
+    border-color: #bfdbfe;
+    border-left: 4px solid #2563eb;
+}
+
+.notif-card.unread:hover {
+    background: #e5f0ff;
+}
+
+.notif-card-info {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+}
+
+.notif-title-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.notif-indicator {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #2563eb;
+    flex-shrink: 0;
+    box-shadow: 0 0 4px rgba(37, 99, 235, 0.6);
+}
+
+.notif-card.read .notif-indicator {
+    display: none;
+}
+
+.notif-title {
+    font-size: 13.5px;
+    font-weight: 750;
+    color: #0f172a;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.notif-meta-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 1px;
+}
+
+.notif-po-pill {
+    font-size: 11.5px;
+    font-weight: 700;
+    color: #1e293b;
+    background: #f1f5f9;
+    padding: 2px 7px;
+    border-radius: 5px;
+    border: 1px solid #e2e8f0;
+}
+
+.notif-count-pill {
+    font-size: 11.5px;
+    color: #64748b;
+    font-weight: 600;
+}
+
+.notif-time-row {
+    font-size: 11.5px;
+    color: #64748b;
+    font-weight: 500;
+    margin-top: 2px;
+}
+
+/* Print Items Button (Tactile 3D CTA) */
+.btn-print-items {
+    background: linear-gradient(180deg, #2563eb 0%, #1d4ed8 100%);
+    color: #ffffff !important;
+    border: 1px solid #1d4ed8;
+    border-bottom: 2px solid #1e40af;
+    border-radius: 8px;
+    padding: 7px 13px;
+    font-size: 12.5px;
+    font-weight: 700;
+    cursor: pointer;
+    white-space: nowrap;
+    box-shadow: 0 2px 4px rgba(37, 99, 235, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.25);
+    text-shadow: 0 -1px 0 rgba(0, 0, 0, 0.2);
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    transition: all 0.16s cubic-bezier(0.4, 0, 0.2, 1);
+    user-select: none;
+}
+
+.btn-print-items:hover {
+    background: linear-gradient(180deg, #3b82f6 0%, #1d4ed8 100%);
+    transform: translateY(-1.5px);
+    box-shadow: 0 5px 12px rgba(37, 99, 235, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.35);
+}
+
+.btn-print-items:active {
+    background: #1d4ed8;
+    transform: translateY(1px);
+    box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.25);
+}
+
+.notif-popup-footer {
+    padding: 10px 16px;
+    background: #f8fafc;
+    border-top: 1px solid #e2e8f0;
+    font-size: 11.5px;
+    color: #64748b;
+    text-align: center;
+}
+
+.notif-empty-state {
+    text-align: center;
+    padding: 36px 20px;
+    color: #64748b;
+    font-size: 13px;
+}
+
+.notif-empty-icon {
+    font-size: 32px;
+    display: block;
+    margin-bottom: 8px;
+}
+
 

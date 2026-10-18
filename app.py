@@ -8,7 +8,7 @@ from flask import Flask, jsonify, request, send_from_directory, session
 from werkzeug.utils import secure_filename
 
 from docx_generator import generate_docx_labels
-from pdf_generator import generate_printing_slip, generate_commercial_invoice
+from pdf_generator import generate_printing_slip, generate_commercial_invoice, generate_warehouse_receiving_pdf
 import help_guides_data
 from po_extractor import extract_and_sync_po
 
@@ -1593,7 +1593,272 @@ def save_order():
         status_code = 500 if 'currently open in another program' in msg or 'Error' in msg else 400
         return jsonify({'error': msg}), status_code
 
+    # Automatically notify warehouse of newly entered order
+    try:
+        create_warehouse_notification(
+            customer=data.get('customer'),
+            customer_po=data.get('customer_po'),
+            order_data=data,
+            source='New Order Entry',
+            created_by=session.get('username', 'admin')
+        )
+    except Exception as e:
+        print(f"[WARNING] Failed to create warehouse notification on save-order: {e}")
+
     return jsonify({'success': True, 'message': msg})
+
+
+# ==============================================================================
+# WAREHOUSE NOTIFICATIONS & ORDERS TO RECEIVE
+# ==============================================================================
+WAREHOUSE_NOTIFS_FILE = os.path.join(BASE_DIR, 'warehouse_notifications.json')
+
+def load_warehouse_notifications():
+    notifs = []
+    # 1. Try MongoDB
+    db = get_mongo_db()
+    if db is not None:
+        try:
+            cursor = db['warehouse_notifications'].find().sort('timestamp', -1)
+            for doc in cursor:
+                doc['id'] = str(doc.get('_id', doc.get('id', '')))
+                if '_id' in doc:
+                    doc['_id'] = str(doc['_id'])
+                notifs.append(doc)
+        except Exception as e:
+            print(f"[WARNING] MongoDB load_warehouse_notifications failed: {e}")
+
+    # 2. Local JSON file fallback / merge
+    if os.path.exists(WAREHOUSE_NOTIFS_FILE):
+        try:
+            with open(WAREHOUSE_NOTIFS_FILE, 'r', encoding='utf-8') as f:
+                local_list = json.load(f)
+                if isinstance(local_list, list):
+                    seen = {str(n.get('id')) for n in notifs if n.get('id')}
+                    for item in local_list:
+                        if str(item.get('id')) not in seen:
+                            notifs.append(item)
+                            seen.add(str(item.get('id')))
+        except Exception as e:
+            print(f"Error reading warehouse_notifications.json: {e}")
+
+    # Remove any old seed entries
+    notifs = [n for n in notifs if not str(n.get('id', '')).startswith('notif_ge_seed') and not str(n.get('id', '')).startswith('notif_jord_seed')]
+
+    # Exclude any orders that are currently in the pending orders list (only accepted or new entered orders)
+    pending_pos = set()
+    if db is not None:
+        try:
+            for p_doc in db['pending_orders'].find({'status': {'$in': ['pending', 'updated']}}):
+                c_po = str(p_doc.get('customer_po') or p_doc.get('_id') or '').strip().lower()
+                if c_po:
+                    pending_pos.add(c_po)
+        except Exception:
+            pass
+
+    local_pending = load_local_pending_orders()
+    for lp_id, lp_doc in local_pending.items():
+        if lp_doc.get('status') in ['pending', 'updated']:
+            c_po = str(lp_doc.get('customer_po') or lp_id).strip().lower()
+            if c_po:
+                pending_pos.add(c_po)
+
+    filtered_notifs = []
+    for n in notifs:
+        po_str = str(n.get('customer_po') or '').strip().lower()
+        if po_str and po_str in pending_pos:
+            continue
+        filtered_notifs.append(n)
+
+    filtered_notifs.sort(key=lambda x: str(x.get('timestamp') or ''), reverse=True)
+    return filtered_notifs
+
+
+def save_warehouse_notifications_to_disk(notifs):
+    try:
+        clean_list = []
+        for n in notifs:
+            nc = dict(n)
+            if '_id' in nc:
+                nc['_id'] = str(nc['_id'])
+            clean_list.append(nc)
+        with open(WAREHOUSE_NOTIFS_FILE, 'w', encoding='utf-8') as f:
+            json.dump(clean_list, f, indent=2)
+    except Exception as e:
+        print(f"Error saving warehouse_notifications.json: {e}")
+
+
+def create_warehouse_notification(customer, customer_po, order_data, source="Accepted Order", created_by="admin"):
+    try:
+        import time
+        now = datetime.now()
+        hour = now.strftime("%-I") if hasattr(now, 'strftime') and sys.platform != 'win32' else now.strftime("%I").lstrip("0")
+        time_str = f"at {hour}:{now.strftime('%M %p').lower()}"
+
+        cust_str = str(customer or '').strip()
+        cust_lower = cust_str.lower()
+        if 'ge' in cust_lower:
+            cust_display = 'GE'
+        elif 'jord' in cust_lower:
+            cust_display = 'Jords'
+        else:
+            cust_display = cust_str or 'Customer'
+
+        notif_id = f"notif_{int(time.time() * 1000)}"
+        clean_order_data = dict(order_data or {})
+        if '_id' in clean_order_data:
+            clean_order_data['_id'] = str(clean_order_data['_id'])
+
+        raw_items = clean_order_data.get('items') or []
+        items_count = len(raw_items) if isinstance(raw_items, list) and len(raw_items) > 0 else 1
+
+        notif = {
+            'id': notif_id,
+            'customer': cust_display,
+            'customer_po': str(customer_po or clean_order_data.get('customer_po') or '').strip(),
+            'title': f"New Order by {cust_display}",
+            'time_str': time_str,
+            'timestamp': now.isoformat(),
+            'source': source,
+            'created_by': created_by,
+            'read': False,
+            'items_count': items_count,
+            'order_data': clean_order_data
+        }
+
+        # 1. Save to MongoDB if available
+        db = get_mongo_db()
+        if db is not None:
+            try:
+                db['warehouse_notifications'].insert_one(dict(notif))
+            except Exception as e:
+                print(f"[WARNING] MongoDB insert warehouse_notifications failed: {e}")
+
+        # 2. Save to local JSON file
+        notifs = load_warehouse_notifications()
+        notifs.insert(0, notif)
+        save_warehouse_notifications_to_disk(notifs)
+        return notif
+    except Exception as e:
+        print(f"Error creating warehouse notification: {e}")
+        return None
+
+
+@app.route('/api/warehouse/notifications', methods=['GET'])
+def get_warehouse_notifications():
+    if session.get('username') != 'warehouse':
+        return jsonify({
+            'success': True,
+            'notifications': [],
+            'unread_count': 0
+        })
+    try:
+        notifs = load_warehouse_notifications()
+        unread_count = sum(1 for n in notifs if not n.get('read', False))
+        return jsonify({
+            'success': True,
+            'notifications': notifs,
+            'unread_count': unread_count
+        })
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+
+@app.route('/api/warehouse/notifications/<notif_id>/read', methods=['POST'])
+def mark_warehouse_notification_read(notif_id):
+    try:
+        notifs = load_warehouse_notifications()
+        for n in notifs:
+            if str(n.get('id')) == str(notif_id):
+                n['read'] = True
+        save_warehouse_notifications_to_disk(notifs)
+
+        db = get_mongo_db()
+        if db is not None:
+            try:
+                db['warehouse_notifications'].update_one(
+                    {'$or': [{'id': notif_id}, {'_id': notif_id}]},
+                    {'$set': {'read': True}}
+                )
+            except Exception:
+                pass
+
+        return jsonify({'success': True})
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+
+@app.route('/api/warehouse/notifications/mark-all-read', methods=['POST'])
+def mark_all_warehouse_notifications_read():
+    try:
+        notifs = load_warehouse_notifications()
+        for n in notifs:
+            n['read'] = True
+        save_warehouse_notifications_to_disk(notifs)
+
+        db = get_mongo_db()
+        if db is not None:
+            try:
+                db['warehouse_notifications'].update_many({}, {'$set': {'read': True}})
+            except Exception:
+                pass
+
+        return jsonify({'success': True})
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+
+@app.route('/api/warehouse/orders/<target_id>/print-items', methods=['GET'])
+def print_warehouse_order_items(target_id):
+    """
+    Generates and returns the Warehouse Receiving & Item Checklist PDF (without prices).
+    Target ID can be notification ID or Customer PO.
+    """
+    try:
+        notifs = load_warehouse_notifications()
+        matched_notif = None
+        for n in notifs:
+            if str(n.get('id')) == str(target_id) or str(n.get('customer_po')) == str(target_id):
+                matched_notif = n
+                break
+
+        order_data = None
+        if matched_notif and matched_notif.get('order_data'):
+            order_data = dict(matched_notif['order_data'])
+            matched_notif['read'] = True
+            save_warehouse_notifications_to_disk(notifs)
+        else:
+            older = get_existing_po_record(target_id)
+            if older:
+                order_data = older
+            else:
+                order_data = {
+                    'customer_po': target_id,
+                    'customer': 'Customer',
+                    'items': []
+                }
+
+        po_num = str(order_data.get('customer_po') or target_id).strip()
+        clean_po = "".join(c for c in po_num if c.isalnum() or c in '-_') or "ORDER"
+        pdf_filename = f"Warehouse_Receiving_{clean_po}.pdf"
+        pdf_path = os.path.join(OUTPUTS_DIR, pdf_filename)
+
+        # Generate the PDF without prices
+        generate_warehouse_receiving_pdf(pdf_path, order_data)
+
+        if not os.path.exists(pdf_path):
+            return jsonify({'error': 'Failed to generate warehouse receiving PDF'}), 500
+
+        as_attachment = (request.args.get('download') == '1')
+        return send_from_directory(
+            os.path.dirname(pdf_path),
+            os.path.basename(pdf_path),
+            mimetype='application/pdf',
+            as_attachment=as_attachment
+        )
+    except Exception as e:
+        print(f"Error in print_warehouse_order_items: {e}")
+        return jsonify({'error': str(e)}), 500
 
 
 LOCAL_PENDING_FILE = os.path.join(BASE_DIR, 'pending_orders_local.json')
@@ -1992,6 +2257,18 @@ def accept_pending_order(po_id):
     if not success:
         status_code = 500 if 'currently open in another program' in msg or 'Error' in msg else 400
         return jsonify({'error': f"Failed to add order to Excel: {msg}"}), status_code
+
+    # Automatically notify warehouse of newly accepted order
+    try:
+        create_warehouse_notification(
+            customer=order_data.get('customer'),
+            customer_po=order_data.get('customer_po', po_id),
+            order_data=order_data,
+            source='Accepted Pending PO',
+            created_by=session.get('username', 'admin')
+        )
+    except Exception as e:
+        print(f"[WARNING] Failed to create warehouse notification on accept: {e}")
 
     if db is not None:
         try:
