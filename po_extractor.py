@@ -3,6 +3,7 @@ import re
 import json
 from datetime import datetime
 import pypdf
+from storage import locked, write_json
 
 
 def format_date(d_str):
@@ -179,7 +180,9 @@ def extract_ge_po(full_text, full_layout, layout_pages):
     Extracts Purchase Order details from a General Electric (GE) PO PDF.
     """
     # 1. Customer PO Number
-    po_m = re.search(r'PURCHASE\s+ORDER\s+NUMBER\s*[\n\r]+\s*(\w+)', full_text, re.I)
+    po_m = re.search(r'PURCHASE\s+ORDER\s+NUMBER\s*[:#]?\s*([A-Za-z0-9][A-Za-z0-9_.-]*)', full_text, re.I)
+    if po_m and not any(char.isdigit() for char in po_m.group(1)):
+        po_m = None
     if not po_m:
         po_m = re.search(r'FAX_INFO:(\d+):', full_text, re.I)
     customer_po = po_m.group(1).strip() if po_m else ''
@@ -301,9 +304,9 @@ def extract_jord_po(full_text, full_layout, layout_pages):
     Extracts Purchase Order details from a Jord PO PDF.
     """
     # 1. Customer PO Number
-    po_m = re.search(r'Jord\s+Order\s+No\s*-\s*(\w+)', full_text, re.I)
+    po_m = re.search(r'Jord\s+Order\s+No\.?\s*[-:#]?\s*([A-Za-z0-9][A-Za-z0-9_.-]*)', full_text, re.I)
     if not po_m:
-        po_m = re.search(r'Order\s+No\.?\s*(\w+)', full_text, re.I)
+        po_m = re.search(r'Order\s+No\.?\s*[-:#]?\s*([A-Za-z0-9][A-Za-z0-9_.-]*)', full_text, re.I)
     customer_po = po_m.group(1).strip() if po_m else ''
 
     # 2. Order Date (Received Date)
@@ -359,7 +362,7 @@ def extract_jord_po(full_text, full_layout, layout_pages):
             line = lines[i]
             # Match item line: Qty, Description header, Job No, Cost Code, Unit Price, Cost
             m = re.match(
-                r'^\s*(\d+)\s{2,}(.+?)\s{2,}([A-Z0-9_-]+)\s+([A-Z0-9]+)\s+([\d,.]+)\s+([\d,.]+)\s*$',
+                r'^\s*([\d,]+(?:\.\d+)?)\s{2,}(.+?)\s{2,}([A-Z0-9_-]+)\s+([A-Z0-9]+)\s+([\d,.]+)\s+([\d,.]+)\s*$',
                 line
             )
             if m:
@@ -380,7 +383,7 @@ def extract_jord_po(full_text, full_layout, layout_pages):
                 desc_block_lines = []
                 while i < len(lines):
                     subline = lines[i]
-                    if re.match(r'^\s*(\d+)\s{2,}(.+?)\s{2,}([A-Z0-9_-]+)\s+([A-Z0-9]+)\s+([\d,.]+)\s+([\d,.]+)\s*$', subline):
+                    if re.match(r'^\s*([\d,]+(?:\.\d+)?)\s{2,}(.+?)\s{2,}([A-Z0-9_-]+)\s+([A-Z0-9]+)\s+([\d,.]+)\s+([\d,.]+)\s*$', subline):
                         break
                     if 'Page ' in subline or 'Total Cost' in subline or 'Pre Tax' in subline:
                         break
@@ -410,9 +413,9 @@ def extract_jord_po(full_text, full_layout, layout_pages):
                     final_desc = desc_head
                     
                 manufacturer = ''
-                if 'TYCO' in jen_pn.upper() or 'TYCO' in full_text.upper():
+                if 'TYCO' in (desc_head + '\n' + desc_text).upper():
                     manufacturer = 'Tyco'
-                elif 'ROSEMOUNT' in desc_text.upper():
+                elif 'ROSEMOUNT' in (desc_head + '\n' + desc_text).upper():
                     manufacturer = 'Rosemount'
                     
                 item_notes_parts = []
@@ -488,30 +491,15 @@ def match_or_add_address(cust_keys, raw_address, cust_data_map):
     if not raw_address or not cust_keys:
         return raw_address, False
 
-    raw_norm = ' '.join(raw_address.lower().split())
-    raw_tokens = set([t for t in re.findall(r'[a-zA-Z0-9]+', raw_norm) if len(t) > 2])
+    raw_norm = re.findall(r'[a-z0-9]+', raw_address.lower())
 
     primary_key = cust_keys[0]
     addresses = cust_data_map.get(primary_key, {}).get('addresses', [])
 
-    best_match = None
-    best_score = 0.0
-
     for addr in addresses:
-        addr_norm = ' '.join(addr.lower().split())
+        addr_norm = re.findall(r'[a-z0-9]+', addr.lower())
         if addr_norm == raw_norm:
             return addr, False
-        addr_tokens = set([t for t in re.findall(r'[a-zA-Z0-9]+', addr_norm) if len(t) > 2])
-        if not addr_tokens:
-            continue
-        common = raw_tokens.intersection(addr_tokens)
-        score = len(common) / max(len(raw_tokens), len(addr_tokens))
-        if score > best_score:
-            best_score = score
-            best_match = addr
-
-    if best_score >= 0.45 and best_match:
-        return best_match, False
 
     # Otherwise, add to all matching customer keys
     for k in cust_keys:
@@ -545,6 +533,7 @@ def match_or_add_contact(cust_keys, contact, cust_data_map):
     return added
 
 
+@locked(lambda pdf_input, customers_data=None, customers_data_file=None, mongo_db=None: customers_data_file)
 def extract_and_sync_po(pdf_input, customers_data=None, customers_data_file=None, mongo_db=None):
     """
     End-to-end extraction from a PO PDF.
@@ -594,8 +583,7 @@ def extract_and_sync_po(pdf_input, customers_data=None, customers_data_file=None
         # Persist updated customer data to JSON cache file if modified
         if (contact_added or address_added) and customers_data_file:
             try:
-                with open(customers_data_file, 'w', encoding='utf-8') as f:
-                    json.dump(customers_data, f, indent=4)
+                write_json(customers_data_file, customers_data)
             except Exception as e:
                 print(f"Error persisting customers_data.json: {e}")
 
@@ -611,7 +599,10 @@ def extract_and_sync_po(pdf_input, customers_data=None, customers_data_file=None
                         'contacts': customers_data[k].get('contacts', []),
                         'updatedAt': datetime.utcnow()
                     }
-                    collection.replace_one({'_id': k}, doc, upsert=True)
+                    collection.update_one({'_id': k}, {
+                        '$set': {'customer': k, 'updatedAt': doc['updatedAt']},
+                        '$addToSet': {'addresses': {'$each': doc['addresses']},
+                                      'contacts': {'$each': doc['contacts']}}}, upsert=True)
             except Exception as ex_mongo:
                 print(f"Error syncing customer data to MongoDB: {ex_mongo}")
 

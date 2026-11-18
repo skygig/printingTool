@@ -33,10 +33,11 @@ function base64UrlEncode(bytes: Uint8Array): string {
 
 function base64UrlDecode(value: string): string {
   const padded = value.replace(/-/g, '+').replace(/_/g, '/');
-  return atob(padded + '='.repeat((4 - (padded.length % 4)) % 4));
+  const binary = atob(padded + '='.repeat((4 - (padded.length % 4)) % 4));
+  return new TextDecoder().decode(Uint8Array.from(binary, char => char.charCodeAt(0)));
 }
 
-/** Length-independent comparison, so a mismatch reveals nothing through timing. */
+/** Compare every byte when the lengths agree. */
 function timingSafeEqual(a: string, b: string): boolean {
   if (a.length !== b.length) return false;
   let diff = 0;
@@ -84,8 +85,9 @@ export async function verifySessionToken(token: string | undefined): Promise<str
 
   try {
     const parsed = JSON.parse(base64UrlDecode(payload)) as { u?: string; exp?: number };
-    if (!parsed.u || !parsed.exp) return null;
-    if (parsed.exp < Math.floor(Date.now() / 1000)) return null;
+    if (typeof parsed.u !== 'string' || parsed.u !== getConfiguredUser()) return null;
+    if (typeof parsed.exp !== 'number' || !Number.isSafeInteger(parsed.exp)) return null;
+    if (parsed.exp <= Math.floor(Date.now() / 1000)) return null;
     return parsed.u;
   } catch {
     return null;
@@ -112,6 +114,11 @@ export function credentialsAreValid(username: string, password: string): boolean
 /** True when the required secrets are present; login is refused otherwise. */
 export function authIsConfigured(): boolean {
   return Boolean(getSessionSecret() && process.env.SCANNER_PASSWORD);
+}
+
+export function isProxyAuthorized(request: { headers: { get(name: string): string | null } }): boolean {
+  const token = process.env.SHARED_API_TOKEN;
+  return Boolean(token && timingSafeEqual(request.headers.get('authorization') || '', `Bearer ${token}`));
 }
 
 export const sessionCookieOptions = {

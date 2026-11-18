@@ -1,4 +1,6 @@
 import os
+import re
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from reportlab.lib.pagesizes import letter
 from reportlab.lib import colors
 from reportlab.lib.units import inch
@@ -56,10 +58,7 @@ def clean_date(date_val):
     if not date_val:
         return ""
     date_str = str(date_val).strip()
-    if " " in date_str:
-        date_str = date_str.split(" ")[0]
-    if "T" in date_str:
-        date_str = date_str.split("T")[0]
+    date_str = re.sub(r'(?:T|\s)\d{2}:\d{2}:\d{2}.*$', '', date_str)
     return date_str
 
 
@@ -76,12 +75,24 @@ def para_text(value):
     return _xml_escape(str(value))
 
 
+def append_order_notes(story, data, style):
+    notes = data.get('notes') or []
+    if isinstance(notes, str):
+        notes = notes.splitlines()
+    replacement = data.get('free_replacement_note')
+    if replacement:
+        story.extend([Spacer(1, 8), Paragraph(para_text(replacement), style)])
+    for note in notes:
+        if str(note).strip():
+            story.append(Paragraph(para_text(note), style))
+
+
 def generate_printing_slip(output_path, data):
     """
     Generates a Printing/Packing Slip PDF that matches the exact visual grid format
     and structure of the example document (PS 42300276510.pdf).
     """
-    os.makedirs(os.path.dirname(output_path), exist_ok=True)
+    os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
     
     # 0.5 inch margins = 36 points
     doc = SimpleDocTemplate(
@@ -363,11 +374,13 @@ def generate_printing_slip(output_path, data):
     items_table_data = [table_headers]
     for item in items:
         line_no = item.get('line_num', '1')
-        part_no = item.get('part_num', '')
-        desc = item.get('part_desc') or item.get('description') or ''
+        part_no = item.get('part_num') or item.get('part_no') or item.get('item_code') or ''
+        desc = item.get('part_desc') or item.get('description') or item.get('desc') or ''
         qty = item.get('qty', '0')
         backordered = item.get('backordered', '0')
         ref_num = data.get('ref_num', '')
+        if item.get('rms_po') and data.get('customer_po'):
+            ref_num = f"{str(data['customer_po'])[-5:]}-{item['rms_po']}"
         
         item_row = [
             Paragraph(para_text(line_no), table_cell_center_style),
@@ -392,7 +405,8 @@ def generate_printing_slip(output_path, data):
     items_table = Table(
         items_table_data, 
         colWidths=[35, 80, 195, 70, 80, 80],
-        rowHeights=row_heights
+        rowHeights=row_heights,
+        repeatRows=1
     )
     
     items_table.setStyle(TableStyle([
@@ -406,6 +420,7 @@ def generate_printing_slip(output_path, data):
     ]))
     
     story.append(items_table)
+    append_order_notes(story, data, table_cell_style)
     
     # Build PDF
     doc.build(story, canvasmaker=NumberedCanvas)
@@ -417,7 +432,7 @@ def generate_commercial_invoice(output_path, data):
     Generates a Commercial Invoice PDF that matches the exact visual grid format
     and structure of the example document (CI 114784-2.pdf).
     """
-    os.makedirs(os.path.dirname(output_path), exist_ok=True)
+    os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
     
     # 0.5 inch margins = 36 points
     doc = SimpleDocTemplate(
@@ -658,20 +673,23 @@ def generate_commercial_invoice(output_path, data):
         }]
         
     main_table_data = [table_headers]
-    total_amount_val = 0.0
+    total_amount_val = Decimal('0.00')
     
     def safe_float(val):
-        if not val:
-            return 0.0
-        val_clean = str(val).replace('$', '').replace('US$', '').replace(',', '').strip()
+        if val is None or str(val).strip() == '':
+            return Decimal('0.00')
+        val_clean = str(val).replace('US$', '').replace('$', '').replace(',', '').strip()
         try:
-            return float(val_clean)
-        except ValueError:
-            return 0.0
+            amount = Decimal(val_clean)
+            if not amount.is_finite():
+                raise ValueError('Invoice amounts must be finite numbers.')
+            return amount.quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+        except InvalidOperation as exc:
+            raise ValueError(f'Invalid invoice amount: {val}') from exc
             
     for idx, item in enumerate(items):
-        part_no = item.get('part_num', '')
-        part_desc = item.get('part_desc') or item.get('description') or ''
+        part_no = item.get('part_num') or item.get('part_no') or item.get('item_code') or ''
+        part_desc = item.get('part_desc') or item.get('description') or item.get('desc') or ''
         hs_code = item.get('hs_code', '')
         qty_ordered = item.get('qty', '0')
         qty_backordered = item.get('backordered', '0')
@@ -679,7 +697,9 @@ def generate_commercial_invoice(output_path, data):
         amount_str = '' if amount_str is None else str(amount_str)
         
         # Add to total
-        total_amount_val += safe_float(amount_str)
+        amount_value = safe_float(amount_str)
+        total_amount_val += amount_value
+        amount_str = f'{amount_value:,.2f}'
         
         if not amount_str.startswith('$') and not amount_str.startswith('US$'):
             try:
@@ -712,7 +732,7 @@ def generate_commercial_invoice(output_path, data):
         ["Rajan Madassery", "Date"],
         ["President, RMS International, Inc.", ""]
     ]
-    sig_table = Table(sig_data, colWidths=[230, 110])
+    sig_table = Table(sig_data, colWidths=[205, 105])
     sig_table.setStyle(TableStyle([
         ('VALIGN', (0, 0), (-1, -1), 'TOP'),
         ('LEFTPADDING', (0, 0), (-1, -1), 0),
@@ -753,7 +773,8 @@ def generate_commercial_invoice(output_path, data):
     main_table = Table(
         main_table_data, 
         colWidths=[80, 175, 60, 70, 100, 55],
-        rowHeights=row_heights
+        rowHeights=row_heights,
+        repeatRows=1
     )
     
     N = len(items)
@@ -780,6 +801,8 @@ def generate_commercial_invoice(output_path, data):
     ]))
     
     story.append(main_table)
+    append_order_notes(story, data, table_cell_style)
+    doc.build(story, canvasmaker=NumberedCanvas)
     
     return output_path
 
@@ -1032,9 +1055,10 @@ def generate_warehouse_receiving_pdf(output_path, data):
     need_by = clean_date(data.get('need_by_date') or data.get('rms_need_by_date') or data.get('promise_date') or '-')
     contact = str(data.get('contact') or data.get('customer_contact') or '-').strip()
     ship_to = str(data.get('ship_to') or data.get('ship_to_address') or '-').strip()
-    order_notes = str(data.get('notes') or data.get('order_notes') or '-').strip()
+    order_notes = data.get('notes') or data.get('order_notes') or '-'
     if isinstance(order_notes, list):
         order_notes = " | ".join(str(n) for n in order_notes)
+    order_notes = str(order_notes).strip()
 
     order_details_data = [
         [
@@ -1090,7 +1114,7 @@ def generate_warehouse_receiving_pdf(output_path, data):
     # 6. Notes (80 pt)
     # 7. Receiving Notes (80 pt)
     # Total = 540 pt
-    col_widths = [35, 95, 145, 40, 65, 80, 80]
+    col_widths = [30, 85, 130, 35, 65, 85, 110]
     
     items_table_data = [
         [
@@ -1119,7 +1143,8 @@ def generate_warehouse_receiving_pdf(output_path, data):
         line_num = str(item.get('line_num') or item.get('rms_line_num') or (idx + 1)).strip()
         part_no = str(item.get('part_no') or item.get('part_num') or item.get('part_received') or item.get('customer_part_no') or '-').strip()
         desc = str(item.get('description') or item.get('desc') or item.get('customer_description') or '-').strip()
-        qty = str(item.get('qty') or item.get('quantity') or item.get('customer_qty') or '1').strip()
+        qty = str(next((item[key] for key in ('qty', 'quantity', 'customer_qty')
+                        if item.get(key) is not None and str(item[key]).strip() != ''), '1')).strip()
         item_need_by = clean_date(item.get('need_by') or item.get('rms_need_by_date') or item.get('promise_date') or item.get('need_by_date') or need_by)
         item_notes = str(item.get('notes') or item.get('receiving_notes') or item.get('inbound_notes') or '-').strip()
         

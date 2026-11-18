@@ -1,6 +1,7 @@
 import docx
 import os
 import copy
+from decimal import Decimal, InvalidOperation
 from docx.table import Table
 
 def generate_docx_labels(template_path, output_path, po_num=None, part_num=None, description=None, qty=4, items=None):
@@ -51,19 +52,22 @@ def generate_docx_labels(template_path, output_path, po_num=None, part_num=None,
     total_qty = 0
     valid_items = []
     for item in items:
-        item_qty_str = item.get('qty', 0)
+        item_qty_str = item.get('qty', item.get('quantity', 0))
         try:
-            item_qty = max(0, int(item_qty_str))
-        except (ValueError, TypeError):
-            item_qty = 0
+            parsed_qty = Decimal(str(item_qty_str))
+            if not parsed_qty.is_finite() or parsed_qty < 0 or parsed_qty != parsed_qty.to_integral_value():
+                raise ValueError('Label quantities must be non-negative whole numbers.')
+            item_qty = int(parsed_qty)
+        except (InvalidOperation, TypeError) as exc:
+            raise ValueError('Label quantities must be non-negative whole numbers.') from exc
         if item_qty > 0:
             total_qty += item_qty
             valid_items.append((item, item_qty))
             
     for item, item_qty in valid_items:
         item_po = item.get('po_num') or item.get('customer_po') or po_num
-        item_part = item.get('part_num', '')
-        item_desc = item.get('part_desc') or item.get('description') or ''
+        item_part = item.get('part_num') or item.get('part_no') or item.get('item_code') or ''
+        item_desc = item.get('part_desc') or item.get('description') or item.get('desc') or ''
         
         for q in range(item_qty):
             # 1. Clone and insert table XML
@@ -96,6 +100,8 @@ def generate_docx_labels(template_path, output_path, po_num=None, part_num=None,
                     p4 = cell.paragraphs[4]
                     if len(p4.runs) >= 1:
                         p4.runs[0].text = f"Description:    {item_desc}"
+                        for run in p4.runs[1:]:
+                            run.text = ''
                     else:
                         p4.text = f"Description:    {item_desc}                              "
             
@@ -118,7 +124,7 @@ def generate_docx_labels(template_path, output_path, po_num=None, part_num=None,
             label_index += 1
             
     # Save the modified document
-    os.makedirs(os.path.dirname(output_path), exist_ok=True)
+    os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
     doc.save(output_path)
     print(f"Generated label document with {total_qty} labels at: {output_path}")
     return output_path

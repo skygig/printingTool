@@ -6,7 +6,7 @@ import { verifySessionToken, SESSION_COOKIE } from '@/lib/auth';
  * page checked a browser-set cookie in an effect, which any visitor could
  * satisfy by setting the cookie themselves.
  */
-export async function middleware(request: NextRequest) {
+export async function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
   const signedIn = Boolean(await verifySessionToken(request.cookies.get(SESSION_COOKIE)?.value));
 

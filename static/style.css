@@ -1693,6 +1693,80 @@ body:not(.light-theme) .scan-dropdown-item:hover {
     background: #f8fafc;
 }
 
+.shipping-email-dialog {
+    max-width: 780px;
+    max-height: 92vh;
+}
+
+.shipping-email-dialog .modal-body {
+    min-height: 0;
+}
+
+.shipping-email-dialog .form-group {
+    margin-top: 18px;
+}
+
+.shipping-email-dialog label {
+    color: #334155;
+}
+
+.shipping-email-dialog input,
+.shipping-email-dialog textarea {
+    background: #ffffff;
+    border: 1px solid #cbd5e1;
+    color: #0f172a;
+}
+
+.shipping-email-dialog textarea {
+    min-height: 260px;
+    line-height: 1.6;
+    resize: vertical;
+}
+
+.shipping-email-dialog .modal-footer {
+    justify-content: flex-end;
+    flex-shrink: 0;
+}
+
+.shipping-email-dialog .modal-footer .btn {
+    width: auto;
+    margin: 0;
+}
+
+.shipping-email-dialog .btn-secondary {
+    background: #ffffff;
+    border: 1px solid #cbd5e1;
+    color: #334155;
+}
+
+.shipping-email-dialog .btn-secondary:hover:not(:disabled) {
+    background: #f1f5f9;
+}
+
+.shipping-email-copy-note {
+    font-size: 12px;
+    margin-top: 10px;
+    margin-bottom: 0;
+}
+
+.shipping-email-dialog .shipping-email-error {
+    color: #b91c1c;
+    background: #fef2f2;
+    border: 1px solid #fecaca;
+    border-radius: 8px;
+    padding: 10px 12px;
+}
+
+@media (max-width: 540px) {
+    .shipping-email-dialog .modal-footer {
+        flex-wrap: wrap;
+    }
+
+    .shipping-email-dialog .modal-footer .btn {
+        flex: 1 1 100%;
+    }
+}
+
 /* Captures Grid */
 .captures-grid {
     display: grid;

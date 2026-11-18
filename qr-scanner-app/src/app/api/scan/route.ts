@@ -1,24 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server';
-import clientPromise from '@/lib/mongodb';
-import { getSessionUser } from '@/lib/auth';
-
-const SHARED_API_TOKEN = process.env.SHARED_API_TOKEN;
-
-function isAuthorized(request: NextRequest): boolean {
-  // No configured token means no caller can be authorized, rather than
-  // everyone sharing a token that is checked into source control.
-  if (!SHARED_API_TOKEN) return false;
-  const authHeader = request.headers.get('authorization');
-  return authHeader === `Bearer ${SHARED_API_TOKEN}`;
-}
+import getMongoClient from '@/lib/mongodb';
+import { getSessionUser, isProxyAuthorized } from '@/lib/auth';
 
 export async function GET(request: NextRequest) {
   try {
-    if (!isAuthorized(request)) {
+    if (!isProxyAuthorized(request)) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
-    const client = await clientPromise;
+    const client = await getMongoClient();
     const db = client.db(process.env.MONGODB_DB || 'scanner_db');
     const collection = db.collection('scans');
 
@@ -27,6 +17,7 @@ export async function GET(request: NextRequest) {
     const scans = await collection
       .find({ scannedAt: { $gte: fiveMinsAgo } })
       .sort({ scannedAt: -1 })
+      .limit(200)
       .toArray();
 
     const formatted = scans.map(doc => ({
@@ -37,10 +28,10 @@ export async function GET(request: NextRequest) {
     }));
 
     return NextResponse.json({ success: true, scans: formatted });
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error('Error fetching scans from MongoDB:', error);
     return NextResponse.json(
-      { error: 'Internal Server Error', details: error.message },
+      { error: 'The scanner database is unavailable. Please try again.' },
       { status: 500 }
     );
   }
@@ -54,16 +45,17 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
-    const { trackingId } = await request.json();
+    const body = await request.json().catch(() => null);
+    const trackingId: unknown = body?.trackingId;
 
-    if (!trackingId || typeof trackingId !== 'string' || trackingId.trim() === '') {
+    if (!trackingId || typeof trackingId !== 'string' || trackingId.trim() === '' || trackingId.length > 512 || trackingId.includes('\0')) {
       return NextResponse.json({ error: 'Invalid tracking ID' }, { status: 400 });
     }
 
     const cleanTrackingId = trackingId.trim();
 
     // Connect to MongoDB
-    const client = await clientPromise;
+    const client = await getMongoClient();
     const db = client.db(process.env.MONGODB_DB || 'scanner_db');
     const collection = db.collection('scans');
 
@@ -80,10 +72,10 @@ export async function POST(request: NextRequest) {
       id: result.insertedId,
       trackingId: cleanTrackingId,
     });
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error('Error saving scan to MongoDB:', error);
     return NextResponse.json(
-      { error: 'Internal Server Error', details: error.message },
+      { error: 'The scanner database is unavailable. Please try again.' },
       { status: 500 }
     );
   }

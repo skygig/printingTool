@@ -2,13 +2,60 @@ import os
 import json
 import unittest
 import unittest.mock
+import tempfile
+import shutil
+from pathlib import Path
 from app import app
+
+PROJECT_DIR = Path(__file__).resolve().parent
 
 class TestDocumentGeneratorApp(unittest.TestCase):
     def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory(prefix='warehouse-test-')
+        self.addCleanup(self.temp_dir.cleanup)
+        directory = Path(self.temp_dir.name)
+        # Every test gets disposable fixtures and independent application state.
+        for source in PROJECT_DIR.iterdir():
+            if source.is_file() and source.suffix in ('.xlsx', '.pdf', '.docx'):
+                shutil.copy2(source, directory / source.name)
+        for name in ('sample_pos', 'example-customer-emails', 'User Guides'):
+            if (PROJECT_DIR / name).is_dir():
+                shutil.copytree(PROJECT_DIR / name, directory / name)
+        shutil.copy2(PROJECT_DIR / 'customers_data.json', directory / 'customers_data.json')
+        (directory / 'pending_orders_local.json').write_text('{}')
+        (directory / 'warehouse_notifications.json').write_text('[]')
+        (directory / 'Outputs').mkdir()
+        file_patch = unittest.mock.patch.dict(globals(), {'__file__': str(directory / 'test_app.py')})
+        file_patch.start()
+        self.addCleanup(file_patch.stop)
+        import app as app_module
+        import outlook_po_sync
+        values = {
+            'BASE_DIR': str(directory), 'CONFIG_PATH': str(directory / 'db_config.json'),
+            'CUSTOMERS_DATA_FILE': str(directory / 'customers_data.json'),
+            'LOCAL_PENDING_FILE': str(directory / 'pending_orders_local.json'),
+            'WAREHOUSE_NOTIFS_FILE': str(directory / 'warehouse_notifications.json'),
+            'OUTPUTS_DIR': str(directory / 'Outputs'),
+            'TEMPLATE_DOCX_PATH': str(directory / 'GE Label - 42300276510.docx'),
+            'RMS_ORDERS_BASE_DIR': str(directory / 'Orders'),
+        }
+        for name, value in values.items():
+            patch = unittest.mock.patch.object(app_module, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+        for module in (app_module, outlook_po_sync):
+            patch = unittest.mock.patch.object(module, 'get_mongo_db', return_value=None)
+            patch.start()
+            self.addCleanup(patch.stop)
+        for name, value in {'LOCAL_PENDING_FILE': values['LOCAL_PENDING_FILE'],
+                            'SYNC_STATE_FILE': str(directory / 'outlook_sync_state.json')}.items():
+            patch = unittest.mock.patch.object(outlook_po_sync, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
         app.config['TESTING'] = True
         self.app = app.test_client()
-        import app as app_module
+        with self.app.session_transaction() as user_session:
+            user_session.update(username='raj', role='admin')
         app_module.CURRENT_DB_NAME = 'Warehouse_Tracking_sheet_1.xlsx'
         app_module.CURRENT_DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'Warehouse_Tracking_sheet_1.xlsx')
         app_module.CURRENT_SHEET = 'Main'
@@ -420,7 +467,7 @@ class TestDocumentGeneratorApp(unittest.TestCase):
             data=json.dumps(payload_wrong),
             content_type='application/json'
         )
-        self.assertEqual(response.status_code, 500)
+        self.assertEqual(response.status_code, 409)
         res_data = json.loads(response.data)
         self.assertIn('modified by another user', res_data['error'])
         print("  Blocked update with mismatching row hash verified.")
@@ -746,6 +793,7 @@ class TestDocumentGeneratorApp(unittest.TestCase):
         print("Testing Authentication and Authorization Flow...")
         
         # Turn off testing mode configuration so the middleware runs
+        self.app.post('/api/logout')
         app.config['TESTING'] = False
         
         # 1. Access protected route without logging in -> 401
@@ -816,155 +864,56 @@ class TestDocumentGeneratorApp(unittest.TestCase):
 
     @unittest.mock.patch('app.fetch_from_scanner_api')
     def test_shipping_captures_flow(self, mock_fetch):
-        print("Testing /api/shipping-captures and /api/link-shipping-images endpoints...")
-        
-        mock_doc = {
-            'id': '64b0f9f3f9f3f9f3f9f3f9f3',
-            'image': 'data:image/jpeg;base64,dGVzdA==', # base64 of 'test'
-            'capturedAt': '2026-07-16T03:20:28',
-            'username': 'raj@rmsint.net'
-        }
-        
-        # Configure fetch_from_scanner_api return value for GET /api/shipping-capture
-        mock_fetch.return_value = {
-            'success': True,
-            'captures': [mock_doc],
-            'scans': []
-        }
-        
-        # 1. Test GET /api/shipping-captures
-        response = self.app.get('/api/shipping-captures')
-        self.assertEqual(response.status_code, 200)
-        res_data = json.loads(response.data)
-        self.assertTrue(res_data['success'])
-        self.assertEqual(len(res_data['captures']), 1)
-        self.assertEqual(res_data['captures'][0]['id'], '64b0f9f3f9f3f9f3f9f3f9f3')
-        print("  /api/shipping-captures GET verified.")
-
-        # Test GET /api/check-scans
-        mock_fetch.return_value = {
-            'success': True,
-            'captures': [mock_doc],
-            'scans': [{'trackingId': '1Z9999999999999999', 'scannedAt': '2026-09-25T03:30:00'}]
-        }
-        res_scans = self.app.get('/api/check-scans')
-        self.assertEqual(res_scans.status_code, 200)
-        scans_data = json.loads(res_scans.data)
-        self.assertTrue(scans_data['success'])
-        self.assertEqual(len(scans_data['scans']), 1)
-        self.assertEqual(scans_data['scans'][0]['trackingId'], '1Z9999999999999999')
-        print("  /api/check-scans GET verified.")
-        
-        # 2. Test POST /api/link-shipping-images
-        # Mock os.makedirs, openpyxl, and open to prevent actual file writes
-        with unittest.mock.patch('os.makedirs') as mock_makedirs, \
-             unittest.mock.patch('openpyxl.load_workbook') as mock_load_wb, \
-             unittest.mock.patch('builtins.open', unittest.mock.mock_open()) as mock_file:
-            
-            mock_sheet = unittest.mock.MagicMock()
-            mock_sheet.max_column = 34
-            mock_load_wb.return_value = unittest.mock.MagicMock(active=mock_sheet, sheetnames=['Main'])
-            mock_load_wb.return_value.__getitem__.return_value = mock_sheet
-            
-            payload = {
-                'image_ids': ['64b0f9f3f9f3f9f3f9f3f9f3'],
-                'folder_path': 'Z:/shipping_captures/Test Customer_PO12345',
-                'row_id': 2,
-                'customer_po': 'PO12345'
-            }
-            
-            response = self.app.post(
-                '/api/link-shipping-images',
-                data=json.dumps(payload),
-                content_type='application/json'
-            )
-            
-            self.assertEqual(response.status_code, 200)
-            res_data = json.loads(response.data)
-            self.assertTrue(res_data['success'])
-            self.assertIn('Successfully linked 1 images', res_data['message'])
-            
-            mock_makedirs.assert_called_once_with('Z:/shipping_captures/Test Customer_PO12345', exist_ok=True)
-            mock_file.assert_called_once()
-            
-            # Verify fetch_from_scanner_api was called to delete
-            mock_fetch.assert_any_call('/api/shipping-capture', method='POST', payload={
-                'action': 'delete',
-                'image_ids': ['64b0f9f3f9f3f9f3f9f3f9f3']
-            })
-            print("  /api/link-shipping-images POST verified.")
+        import app as app_module
+        import base64
+        record = app_module.load_current_database()[0]
+        mock_doc = {'id': '64b0f9f3f9f3f9f3f9f3f9f3',
+                    'image': 'data:image/jpeg;base64,' + base64.b64encode(b'\xff\xd8\xfftest').decode()}
+        mock_fetch.return_value = {'success': True, 'captures': [mock_doc],
+                                   'scans': [{'trackingId': '1Z9999999999999999'}]}
+        self.assertEqual(len(self.app.get('/api/shipping-captures').get_json()['captures']), 1)
+        self.assertEqual(len(self.app.get('/api/check-scans').get_json()['scans']), 1)
+        folder = str(Path(self.temp_dir.name) / 'shipping_captures')
+        response = self.app.post('/api/link-shipping-images', json={
+            'image_ids': [mock_doc['id']], 'folder_path': folder,
+            'row_id': record['row_id'], 'row_hash': record['row_hash'],
+            'customer_po': record['customer_po'], 'rms_po': record['rms_po']})
+        self.assertEqual(response.status_code, 200, response.get_json())
+        self.assertEqual(len(list(Path(folder).glob('*.jpg'))), 1)
+        saved = next(r for r in app_module.load_current_database() if r['row_id'] == record['row_id'])
+        self.assertEqual(saved['row_hash'], response.get_json()['row_hash'])
+        self.assertEqual(len(saved['captures']), len(record.get('captures', [])) + 1)
+        mock_fetch.assert_any_call('/api/shipping-capture', method='POST', payload={
+            'action': 'delete', 'image_ids': [mock_doc['id']]})
 
     @unittest.mock.patch('app.fetch_from_scanner_api')
     def test_receiving_documents_flow(self, mock_fetch):
-        print("Testing /api/receiving-documents and /api/link-receiving-documents endpoints...")
-        
-        mock_doc = {
-            'id': '64b0f9f3f9f3f9f3f9f3f9f4',
-            'pdf': 'data:application/pdf;base64,dGVzdA==',
-            'pagesCount': 2,
-            'capturedAt': '2026-07-28T04:00:00',
-            'username': 'raj@rmsint.net'
-        }
-        
-        # Configure fetch_from_scanner_api return value for GET /api/receiving-documents
-        mock_fetch.return_value = {
-            'success': True,
-            'documents': [mock_doc]
-        }
-        
-        # 1. Test GET /api/receiving-documents
-        response = self.app.get('/api/receiving-documents')
-        self.assertEqual(response.status_code, 200)
-        res_data = json.loads(response.data)
-        self.assertTrue(res_data['success'])
-        self.assertEqual(len(res_data['documents']), 1)
-        self.assertEqual(res_data['documents'][0]['id'], '64b0f9f3f9f3f9f3f9f3f9f4')
-        print("  /api/receiving-documents GET verified.")
-        
-        # 2. Test POST /api/link-receiving-documents
-        with unittest.mock.patch('os.makedirs') as mock_makedirs, \
-             unittest.mock.patch('openpyxl.load_workbook') as mock_load_wb, \
-             unittest.mock.patch('builtins.open', unittest.mock.mock_open()) as mock_file:
-            
-            mock_sheet = unittest.mock.MagicMock()
-            mock_sheet.max_column = 34
-            mock_load_wb.return_value = unittest.mock.MagicMock(active=mock_sheet, sheetnames=['Main'])
-            mock_load_wb.return_value.__getitem__.return_value = mock_sheet
-            
-            payload = {
-                'document_ids': ['64b0f9f3f9f3f9f3f9f3f9f4'],
-                'folder_path': 'Z:/receiving_captures/Test Customer_PO12345_RMS99',
-                'row_id': 2,
-                'customer_po': 'PO12345',
-                'rms_po': 'RMS99'
-            }
-            
-            response = self.app.post(
-                '/api/link-receiving-documents',
-                data=json.dumps(payload),
-                content_type='application/json'
-            )
-            
-            self.assertEqual(response.status_code, 200)
-            res_data = json.loads(response.data)
-            self.assertTrue(res_data['success'])
-            self.assertIn('Successfully linked 1 document(s)', res_data['message'])
-            
-            mock_makedirs.assert_called_once_with('Z:/receiving_captures/Test Customer_PO12345_RMS99', exist_ok=True)
-            mock_file.assert_called_once()
-            
-            mock_fetch.assert_any_call('/api/receiving-documents', method='POST', payload={
-                'action': 'delete',
-                'document_ids': ['64b0f9f3f9f3f9f3f9f3f9f4']
-            })
-            print("  /api/link-receiving-documents POST verified.")
+        import app as app_module
+        import base64
+        record = app_module.load_current_database()[0]
+        mock_doc = {'id': '64b0f9f3f9f3f9f3f9f3f9f4',
+                    'pdf': 'data:application/pdf;base64,' + base64.b64encode(b'%PDF-1.4\nfixture').decode()}
+        mock_fetch.return_value = {'success': True, 'documents': [mock_doc]}
+        self.assertEqual(len(self.app.get('/api/receiving-documents').get_json()['documents']), 1)
+        folder = str(Path(self.temp_dir.name) / 'receiving_documents')
+        response = self.app.post('/api/link-receiving-documents', json={
+            'document_ids': [mock_doc['id']], 'folder_path': folder,
+            'row_id': record['row_id'], 'row_hash': record['row_hash'],
+            'customer_po': record['customer_po'], 'rms_po': record['rms_po']})
+        self.assertEqual(response.status_code, 200, response.get_json())
+        self.assertEqual(len(list(Path(folder).glob('*.pdf'))), 1)
+        saved = next(r for r in app_module.load_current_database() if r['row_id'] == record['row_id'])
+        self.assertEqual(saved['row_hash'], response.get_json()['row_hash'])
+        self.assertEqual(len(saved['receiving_documents']), 1)
+        mock_fetch.assert_any_call('/api/receiving-documents', method='POST', payload={
+            'action': 'delete', 'document_ids': [mock_doc['id']]})
 
     def test_completed_record_update_restriction(self):
         print("Testing completed record update restriction for non-admin vs admin...")
         # 1. Login as employee
         self.app.post(
             '/api/login',
-            data=json.dumps({'username': 'accounting', 'password': 'Acc12361$'}),
+            data=json.dumps({'username': 'warehouse', 'password': 'Rhea12361$'}),
             content_type='application/json'
         )
         
@@ -978,13 +927,14 @@ class TestDocumentGeneratorApp(unittest.TestCase):
                 'rms_po': '9679',
                 'customer_po': '42300276510',
                 'outbound_tracking': '1Z999AA10123456784',
+                'shipped_date': '',
                 'inbound_tracking': ''
             }]
             
             # Non-admin try to update record #2
             response = self.app.post(
                 '/api/update-records',
-                data=json.dumps({'updates': [{'row_id': 2, 'shipped_date': '05/20/2026'}]}),
+                data=json.dumps({'updates': [{'row_id': 2, 'row_hash': 'mock-version', 'shipped_date': '05/20/2026'}]}),
                 content_type='application/json'
             )
             self.assertEqual(response.status_code, 403)
@@ -1001,7 +951,7 @@ class TestDocumentGeneratorApp(unittest.TestCase):
             # Admin update record #2 -> Allowed
             response = self.app.post(
                 '/api/update-records',
-                data=json.dumps({'updates': [{'row_id': 2, 'shipped_date': '05/20/2026'}]}),
+                data=json.dumps({'updates': [{'row_id': 2, 'row_hash': 'mock-version', 'shipped_date': '05/20/2026'}]}),
                 content_type='application/json'
             )
             self.assertEqual(response.status_code, 200)
@@ -1046,10 +996,10 @@ class TestDocumentGeneratorApp(unittest.TestCase):
                 '/api/update-records',
                 data=json.dumps({'updates': [{
                     'row_id': 5,
+                    'row_hash': 'mock-version',
                     'invoice_status': 'Invoiced',
                     'invoice_date': '07/31/2026',
                     'invoice_number': 'INV-1001',
-                    'received_date': '07/31/2026',
                     'payment_type': 'Full',
                     'payment_reference': 'CHK-12345',
                     'payment_date': '08/06/2026',
@@ -1250,6 +1200,7 @@ class TestDocumentGeneratorApp(unittest.TestCase):
         # accounting downloading own guide -> 200
         res_dl = self.app.get('/api/user-guides/download/accounting')
         self.assertEqual(res_dl.status_code, 200)
+        res_dl.close()
         
         # accounting downloading raj's guide -> 403 Forbidden
         res_dl_forbidden = self.app.get('/api/user-guides/download/raj')
@@ -1275,6 +1226,7 @@ class TestDocumentGeneratorApp(unittest.TestCase):
         # raj (admin) can download any guide
         res_admin_dl = self.app.get('/api/user-guides/download/accounting')
         self.assertEqual(res_admin_dl.status_code, 200)
+        res_admin_dl.close()
         
         # Clean up
         self.app.post('/api/logout')
@@ -1649,6 +1601,7 @@ class TestDocumentGeneratorApp(unittest.TestCase):
         jord_dir = get_target_storage_dir('Jord', '116509')
         self.assertTrue(jord_dir.endswith(os.path.join('Jord', '116509', 'pdfs')))
 
+        self.app.post('/api/logout')
         app.config['TESTING'] = False
         app.testing = False
         try:
@@ -1706,8 +1659,7 @@ class TestDocumentGeneratorApp(unittest.TestCase):
 
             # PDF preview endpoint
             pdf_res = self.app.get('/api/pending-orders/TEST_LOCAL_PO_999/pdf')
-            self.assertEqual(pdf_res.status_code, 200)
-            self.assertEqual(pdf_res.content_type, 'application/pdf')
+            self.assertEqual(pdf_res.status_code, 404)  # Never substitute an unrelated sample PO.
 
             # Delete / Reject route
             del_res = self.app.post('/api/pending-orders/TEST_LOCAL_PO_999/delete')
@@ -1792,7 +1744,9 @@ class TestDocumentGeneratorApp(unittest.TestCase):
         self.assertEqual(get_customer_from_sender('buyer@ge.com'), 'GE')
         self.assertEqual(get_customer_from_sender('buyer@gevernova.com'), 'GE')
         self.assertEqual(get_customer_from_sender('contact@jordenergy.com.au'), 'Jord')
-        self.assertEqual(get_customer_from_sender('developer.akash8@gmail.com'), 'TEST')
+        self.assertIsNone(get_customer_from_sender('developer.akash8@gmail.com'))
+        with unittest.mock.patch('outlook_po_sync.TEST_EMAILS', ['developer.akash8@gmail.com']):
+            self.assertEqual(get_customer_from_sender('developer.akash8@gmail.com'), 'TEST')
         self.assertIsNone(get_customer_from_sender('random_spam@xyz.com'))
 
         # 2. process_po_pdf rejects internal documents

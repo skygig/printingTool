@@ -145,5 +145,13 @@ qr-scanner-app/.env.local
 # Local bug-fix backups
 .bugfix_backup*/
 
+# Shared file locks and locally uploaded database copies
+*.lock
+Database_Uploads/
+outlook_sync_state.json
+pending_orders_local.json
+warehouse_notifications.json
+*.corrupt-backup-*
+
 *.pdf
 example-customer-emails/*
