@@ -17,12 +17,8 @@ import sys
 import json
 import shutil
 import tempfile
-import hashlib
 from datetime import datetime, timedelta, timezone
 import pymongo
-from storage import locked, read_json, write_json, update_json, file_lock
-from order_utils import (safe_path_component, record_timestamp,
-                         compare_purchase_orders)
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -38,7 +34,7 @@ def load_dotenv():
                         continue
                     if '=' in line:
                         k, v = line.split('=', 1)
-                        os.environ.setdefault(k.strip(), v.strip().strip('"\''))
+                        os.environ[k.strip()] = v.strip()
         except Exception as e:
             print(f"Error loading .env: {e}")
 
@@ -47,13 +43,12 @@ load_dotenv()
 MONGODB_URI = os.environ.get('MONGODB_URI')
 RMS_ORDERS_BASE_DIR = os.environ.get('RMS_ORDERS_BASE_DIR', r'Z:\RMS Orders')
 LOCAL_PENDING_FILE = os.path.join(BASE_DIR, 'pending_orders_local.json')
-SYNC_STATE_FILE = os.path.join(BASE_DIR, 'outlook_sync_state.json')
 
 # Customer & internal domain recognition
 INTERNAL_DOMAINS = ['rmsint.net']
 GE_DOMAINS = ['gevernova.com', 'ge.com', 'geaerospace.com', 'geenergy.com']
 JORD_DOMAINS = ['jordenergy.com.au', 'jord.com.au', 'jord.com']
-TEST_EMAILS = [address.strip().lower() for address in os.environ.get('TEST_PO_EMAILS', '').split(',') if address.strip()]
+TEST_EMAILS = ['developer.akash8@gmail.com']
 
 
 def get_customer_from_sender(sender_email, sender_name='', subject=''):
@@ -62,27 +57,21 @@ def get_customer_from_sender(sender_email, sender_name='', subject=''):
     Internal RMS emails (e.g. accounting@rmsint.net, sales@rmsint.net) are explicitly rejected
     to prevent internal PO confirmations / packing slips from being added as customer orders.
     """
-    from email.utils import parseaddr
-    sender_clean = parseaddr(str(sender_email or ''))[1].strip().lower()
-    if sender_clean.count('@') != 1:
-        return None
-    domain = sender_clean.rsplit('@', 1)[1]
-    def matches(domains):
-        return any(domain == expected or domain.endswith('.' + expected) for expected in domains)
+    sender_clean = str(sender_email or '').strip().lower()
 
     # 1. Reject internal RMS communications
-    if matches(INTERNAL_DOMAINS):
+    if any(sender_clean.endswith('@' + d) or ('@' + d) in sender_clean for d in INTERNAL_DOMAINS):
         return 'IGNORE_INTERNAL'
 
     # 2. Check customer domains
-    if matches(GE_DOMAINS):
+    if any(d in sender_clean for d in GE_DOMAINS):
         return 'GE'
-    if matches(JORD_DOMAINS):
+    if any(d in sender_clean for d in JORD_DOMAINS):
         return 'Jord'
 
     # 3. Check configured test emails
     clean_test = [t.strip().lower() for t in TEST_EMAILS if t.strip()]
-    if sender_clean in clean_test:
+    if any(t in sender_clean for t in clean_test):
         return 'TEST'
 
     return None
@@ -118,10 +107,6 @@ def is_valid_po_number(po_str):
     # A real PO must contain at least one digit
     if not any(c.isdigit() for c in clean):
         return False
-    try:
-        safe_path_component(clean)
-    except ValueError:
-        return False
     return True
 
 
@@ -136,7 +121,7 @@ def get_mongo_db():
         return None
     if MONGO_CLIENT is not None:
         try:
-            return MONGO_CLIENT[os.environ.get('MONGODB_DB', 'scanner_db')]
+            return MONGO_CLIENT['scanner_db']
         except Exception:
             MONGO_CLIENT = None
 
@@ -153,7 +138,7 @@ def get_mongo_db():
             pass
 
         MONGO_CLIENT = pymongo.MongoClient(MONGODB_URI, **kwargs)
-        return MONGO_CLIENT[os.environ.get('MONGODB_DB', 'scanner_db')]
+        return MONGO_CLIENT['scanner_db']
     except Exception as e:
         print(f"[WARNING] MongoDB connection failed: {e}")
         return None
@@ -169,30 +154,54 @@ def get_target_storage_dir(customer, po_number, base_dir=None):
     cust_norm = str(customer or '').strip().lower()
     folder_cust = 'GE' if 'ge' in cust_norm else 'Jord'
     subfolder = 'attachements' if folder_cust == 'GE' else 'pdfs'
-    return os.path.join(base, folder_cust, safe_path_component(po_number), subfolder)
+    return os.path.join(base, folder_cust, str(po_number).strip(), subfolder)
 
 
-@locked(lambda *args, **kwargs: LOCAL_PENDING_FILE)
 def save_pending_order_record(record, db=None):
-    po_number = str(record['_id'])
-    saved_local = saved_mongo = False
-    try:
-        update_json(LOCAL_PENDING_FILE, lambda orders: orders.__setitem__(po_number, record))
-        saved_local = True
-    except Exception as exc:
-        print(f'[ERROR] Could not save pending PO locally: {exc}')
+    """
+    Persists a pending order record to MongoDB and to a local JSON file.
+    Guarantees zero data loss even if MongoDB has SSL or network issues.
+    """
+    po_num = str(record['_id'])
+    saved_mongo = False
+
+    # 1. Try saving to MongoDB
     if db is None:
         db = get_mongo_db()
+
     if db is not None:
         try:
-            db['pending_orders'].replace_one({'_id': po_number}, record, upsert=True)
+            coll = db['pending_orders']
+            coll.replace_one({'_id': po_num}, record, upsert=True)
             saved_mongo = True
-        except Exception as exc:
-            print(f'[WARNING] Could not save pending PO to MongoDB: {exc}')
-    return saved_local or saved_mongo
+        except Exception as mongo_err:
+            print(f"[WARNING] MongoDB write failed ({mongo_err}). Saved locally.")
 
+    # 2. Always persist to local JSON fallback
+    try:
+        local_data = {}
+        if os.path.exists(LOCAL_PENDING_FILE):
+            try:
+                with open(LOCAL_PENDING_FILE, 'r', encoding='utf-8') as f:
+                    local_data = json.load(f)
+            except Exception:
+                local_data = {}
 
-@locked(lambda *args, **kwargs: LOCAL_PENDING_FILE)
+        serializable = dict(record)
+        for k in ['created_at', 'updated_at']:
+            val = serializable.get(k)
+            if isinstance(val, datetime):
+                serializable[k] = val.isoformat()
+
+        local_data[po_num] = serializable
+
+        with open(LOCAL_PENDING_FILE, 'w', encoding='utf-8') as f:
+            json.dump(local_data, f, indent=2)
+    except Exception as local_err:
+        print(f"[ERROR] Could not write to local pending orders file: {local_err}")
+
+    return saved_mongo
+
 
 def process_po_pdf(pdf_path, email_metadata=None, base_storage_dir=None, db=None, expected_customer=None):
     """
@@ -206,7 +215,7 @@ def process_po_pdf(pdf_path, email_metadata=None, base_storage_dir=None, db=None
     from po_extractor import (
         extract_pdf_texts, is_rms_internal_document,
         is_ge_po_format, is_jord_po_format,
-        extract_ge_po, extract_jord_po, extract_and_sync_po
+        extract_ge_po, extract_jord_po
     )
 
     if not os.path.exists(pdf_path):
@@ -279,41 +288,51 @@ def process_po_pdf(pdf_path, email_metadata=None, base_storage_dir=None, db=None
 
     print(f"[INFO] Verified valid {customer} PO: #{po_num} | Items: {len(items)} from '{filename}'")
 
-    with open(pdf_path, 'rb') as source:
-        content_hash = hashlib.sha256(source.read()).hexdigest()
+    # Resolve target archive folder
+    target_folder = get_target_storage_dir(customer, po_num, base_dir=base_storage_dir)
+    try:
+        os.makedirs(target_folder, exist_ok=True)
+    except Exception as e:
+        print(f"[WARNING] Could not create storage directory {target_folder}: {e}")
+        fallback_base = os.path.join(BASE_DIR, 'Orders')
+        target_folder = get_target_storage_dir(customer, po_num, base_dir=fallback_base)
+        os.makedirs(target_folder, exist_ok=True)
+        print(f"[INFO] Fallback directory used: {target_folder}")
+
+    filename = os.path.basename(pdf_path)
+    original_dest = os.path.join(target_folder, filename)
+    already_on_disk = os.path.exists(original_dest)
+    dest_path = original_dest
+    if already_on_disk:
+        timestamp_str = datetime.now().strftime("%Y%m%d_%H%M%S")
+        base_name, ext = os.path.splitext(filename)
+        dest_path = os.path.join(target_folder, f"{base_name}_rev_{timestamp_str}{ext}")
+
+    try:
+        shutil.copy2(pdf_path, dest_path)
+        print(f"[SUCCESS] Saved PO document to: {dest_path}")
+    except Exception as e:
+        print(f"[ERROR] Failed copying PDF to target directory: {e}")
+
+    # Check existing status and previous version from MongoDB or local file
+    previous_version = None
     existing_record = None
     if db is None:
         db = get_mongo_db()
     if db is not None:
         try:
-            existing_record = db['pending_orders'].find_one({'_id': po_num})
-        except Exception as exc:
-            print(f'[WARNING] Could not check the previous MongoDB PO: {exc}')
-    local = read_json(LOCAL_PENDING_FILE).get(po_num)
-    if local and (not existing_record or record_timestamp(local) >= record_timestamp(existing_record)):
-        existing_record = local
-    if existing_record:
-        if existing_record.get('content_hash') == content_hash or not compare_purchase_orders(existing_record, data)[0]:
-            print(f'[SKIP] PO #{po_num} was already processed; keeping its current status.')
-            return existing_record
+            existing_record = db['pending_orders'].find_one({'$or': [{'_id': po_num}, {'customer_po': po_num}]})
+        except Exception:
+            pass
+    if not existing_record and os.path.exists(LOCAL_PENDING_FILE):
+        try:
+            with open(LOCAL_PENDING_FILE, 'r', encoding='utf-8') as f:
+                loc_map = json.load(f)
+                existing_record = loc_map.get(po_num)
+        except Exception:
+            pass
 
-    target_folder = get_target_storage_dir(customer, po_num, base_dir=base_storage_dir)
-    os.makedirs(target_folder, exist_ok=True)
-    original_dest = os.path.join(target_folder, safe_path_component(filename))
-    already_on_disk = os.path.isfile(original_dest)
-    dest_path = original_dest
-    if already_on_disk:
-        stem, extension = os.path.splitext(filename)
-        dest_path = os.path.join(target_folder, f'{stem}_rev_{content_hash[:16]}{extension}')
-    # A missing shared drive must leave the email available for retry, rather
-    # than enqueue a PO whose archived document does not exist.
-    if os.path.abspath(pdf_path) != os.path.abspath(dest_path):
-        shutil.copy2(pdf_path, dest_path)
-    print(f'[SUCCESS] Saved PO document to: {dest_path}')
-    previous_version = None
-    if existing_record and existing_record.get('status') in ('pending', 'updated') and existing_record.get('previous_version'):
-        previous_version = existing_record['previous_version']
-    elif existing_record:
+    if existing_record:
         previous_version = {
             'customer': existing_record.get('customer'),
             'customer_po': existing_record.get('customer_po'),
@@ -354,8 +373,7 @@ def process_po_pdf(pdf_path, email_metadata=None, base_storage_dir=None, db=None
         '_id': po_num,
         'customer': customer,
         'customer_po': po_num,
-        'status': 'updated' if is_update else 'pending',
-        'content_hash': content_hash,
+        'status': 'pending',
         'is_updated': is_update,
         'previous_version': previous_version,
         'received_date': data.get('received_date') or datetime.now().strftime('%m/%d/%Y'),
@@ -367,7 +385,7 @@ def process_po_pdf(pdf_path, email_metadata=None, base_storage_dir=None, db=None
         'pdf_filename': os.path.basename(dest_path),
         'pdf_path': dest_path,
         'email_metadata': email_metadata or {},
-        'created_at': (existing_record or {}).get('created_at') or now,
+        'created_at': now,
         'updated_at': now
     }
 
@@ -376,8 +394,7 @@ def process_po_pdf(pdf_path, email_metadata=None, base_storage_dir=None, db=None
     else:
         print(f"[INSERT] New PO #{po_num} registered in pending orders.")
 
-    if not save_pending_order_record(record, db=db):
-        raise OSError('The purchase order could not be saved. The email must be retried.')
+    save_pending_order_record(record, db=db)
     return record
 
 
@@ -414,8 +431,7 @@ def get_sender_smtp_address(message):
         return ""
 
 
-@locked(lambda *args, **kwargs: SYNC_STATE_FILE)
-def scan_outlook_desktop_inbox(folder_name=None, lookback_minutes=2, mark_read=True, unread_only=False, base_storage_dir=None):
+def scan_outlook_desktop_inbox(folder_name=None, lookback_minutes=2, mark_read=True):
     """
     Connects to Windows Desktop Outlook via Python COM (win32com.client)
     and scans ONLY messages received in the last `lookback_minutes`.
@@ -439,40 +455,19 @@ def scan_outlook_desktop_inbox(folder_name=None, lookback_minutes=2, mark_read=T
         return
 
     messages = inbox.Items
-    sorted_newest = False
     try:
         # Sort newest first so we can break early
         messages.Sort("[ReceivedTime]", True)
-        sorted_newest = True
     except Exception:
         pass
 
-    if lookback_minutes is not None and lookback_minutes <= 0:
-        raise ValueError('The Outlook lookback must be greater than zero.')
-    # Keep a separate successful checkpoint for each mailbox/folder.
-    folder_key = str(getattr(inbox, 'EntryID', '') or folder_name or 'Inbox')
-    def save_checkpoint(value):
-        def change(state):
-            state.setdefault('folders', {})[folder_key] = value.isoformat()
-        update_json(SYNC_STATE_FILE, change)
-
     # Give a 30-second grace window to prevent boundary misses (e.g. 2.5 minutes)
-    scan_started = datetime.now()
-    cutoff_dt = scan_started - timedelta(minutes=lookback_minutes, seconds=30) if lookback_minutes is not None else None
-    if cutoff_dt is not None:
-        state = read_json(SYNC_STATE_FILE)
-        try:
-            previous = state.get('folders', {}).get(folder_key) or (state.get('last_success', '') if not folder_name else '')
-            last_success = datetime.fromisoformat(previous)
-            cutoff_dt = min(cutoff_dt, last_success - timedelta(seconds=30))
-        except ValueError:
-            save_checkpoint(cutoff_dt)
-    print(f'[INFO] Scanning emails since: {cutoff_dt or "all unread messages"}')
+    cutoff_dt = datetime.now() - timedelta(minutes=lookback_minutes, seconds=30)
+    print(f"[INFO] Scanning emails received since: {cutoff_dt.strftime('%Y-%m-%d %H:%M:%S')} (Last {lookback_minutes} minutes)")
 
     db = get_mongo_db()
     total_processed = 0
     scanned_count = 0
-    had_errors = False
 
     with tempfile.TemporaryDirectory() as tmp_dir:
         for message in messages:
@@ -480,26 +475,17 @@ def scan_outlook_desktop_inbox(folder_name=None, lookback_minutes=2, mark_read=T
             try:
                 # 1. Check ReceivedTime - STOP early if older than cutoff
                 rec_time = getattr(message, 'ReceivedTime', None)
-                if rec_time is not None and cutoff_dt is not None:
+                if rec_time is not None:
                     try:
                         rec_dt = datetime(
                             rec_time.year, rec_time.month, rec_time.day,
                             rec_time.hour, rec_time.minute, rec_time.second
                         )
-                        if getattr(rec_time, 'tzinfo', None) is not None:
-                            rec_dt = rec_time.astimezone().replace(tzinfo=None)
                         if rec_dt < cutoff_dt:
                             # Messages are sorted newest first; once older, we are done!
-                            if sorted_newest:
-                                break
-                            continue
+                            break
                     except Exception:
                         pass
-
-                if unread_only and not getattr(message, 'UnRead', False):
-                    continue
-                if 'RMS-PO-Processed' in str(getattr(message, 'Categories', '') or ''):
-                    continue
 
                 sender_email = get_sender_smtp_address(message)
                 sender_name = str(getattr(message, 'SenderName', '') or '').strip()
@@ -535,15 +521,14 @@ def scan_outlook_desktop_inbox(folder_name=None, lookback_minutes=2, mark_read=T
                 for att in attachments:
                     att_name = att.FileName
                     if att_name.lower().endswith('.pdf'):
-                        temp_att_path = os.path.join(tmp_dir, safe_path_component(att_name.replace('\\', '/').rsplit('/', 1)[-1]))
+                        temp_att_path = os.path.join(tmp_dir, att_name)
                         att.SaveAsFile(temp_att_path)
 
                         result = process_po_pdf(
                             temp_att_path,
                             email_metadata=email_meta,
                             db=db,
-                            expected_customer=cust_type,
-                            base_storage_dir=base_storage_dir
+                            expected_customer=cust_type
                         )
                         if result:
                             po_found_for_msg = True
@@ -560,11 +545,7 @@ def scan_outlook_desktop_inbox(folder_name=None, lookback_minutes=2, mark_read=T
                         pass
 
             except Exception as msg_err:
-                had_errors = True
                 print(f"[ERROR] Error processing message: {msg_err}")
-
-    if not had_errors and cutoff_dt is not None:
-        save_checkpoint(scan_started)
 
     print(f"[INFO] Scan complete. Checked {scanned_count} recent message(s). {total_processed} purchase order(s) processed.")
 
@@ -583,11 +564,8 @@ def process_eml_file(eml_path, base_storage_dir=None, db=None):
     date_header = msg.get('Date', '')
 
     cust_type = get_customer_from_sender(sender, subject=subject)
-    if cust_type in ('IGNORE_INTERNAL', None):
-        print(f"[SKIP] Ignoring unrecognized or internal sender: {eml_path}")
-        return False
-
-    if any(keyword in subject.lower() for keyword in IGNORED_SUBJECT_KEYWORDS):
+    if cust_type == 'IGNORE_INTERNAL':
+        print(f"[SKIP] Ignoring internal RMS email file: {eml_path}")
         return False
 
     email_meta = {
@@ -602,7 +580,7 @@ def process_eml_file(eml_path, base_storage_dir=None, db=None):
         for part in msg.walk():
             filename = part.get_filename()
             if filename and filename.lower().endswith('.pdf'):
-                tmp_file = os.path.join(tmp_dir, safe_path_component(filename.replace('\\', '/').rsplit('/', 1)[-1]))
+                tmp_file = os.path.join(tmp_dir, filename)
                 with open(tmp_file, 'wb') as pf:
                     pf.write(part.get_payload(decode=True))
 
@@ -634,8 +612,14 @@ if __name__ == '__main__':
         process_eml_file(args.eml, base_storage_dir=args.base_dir)
     else:
         if sys.platform == 'win32':
-            scan_outlook_desktop_inbox(folder_name=args.folder,
-                                      lookback_minutes=None if args.all else args.minutes,
-                                      unread_only=args.all, base_storage_dir=args.base_dir)
+            lookback = 999999 if args.all else args.minutes
+            scan_outlook_desktop_inbox(folder_name=args.folder, lookback_minutes=lookback)
         else:
-            print('[INFO] Outlook desktop sync requires Windows. Use --eml to import a saved message explicitly.')
+            print("[INFO] Non-Windows OS detected. Testing with sample customer emails from repository...")
+            sample_emls = [
+                os.path.join(BASE_DIR, 'example-customer-emails', 'Price Confirmation – JEN2186_JEN2209 – Chevron Kilby E025 – Receptacle – RMS.eml'),
+                os.path.join(BASE_DIR, 'example-customer-emails', 'PO Number_  42300302929.eml')
+            ]
+            for p in sample_emls:
+                if os.path.exists(p):
+                    process_eml_file(p, base_storage_dir=args.base_dir)

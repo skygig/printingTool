@@ -25,7 +25,7 @@ if [ ! -d "venv" ]; then
 fi
 
 # Check and auto-install missing dependencies
-./venv/bin/python3 -c "import flask, openpyxl, reportlab, docx, werkzeug, pymongo, dns, pypdf" 2>/dev/null
+./venv/bin/python3 -c "import flask, openpyxl, reportlab, docx, werkzeug, pymongo, dnspython, pypdf" 2>/dev/null
 if [ $? -ne 0 ]; then
     echo "Missing dependencies detected. Installing required packages..."
     if [ -f "requirements.txt" ]; then
@@ -38,11 +38,6 @@ if [ $? -ne 0 ]; then
         read -p "Press Enter to exit..."
         exit 1
     fi
-fi
-
-# Reuse an existing RMS window without terminating another process.
-if ./venv/bin/python3 -c "import json,urllib.request,webbrowser; response=json.load(urllib.request.urlopen('http://127.0.0.1:5001/api/health', timeout=2)); assert response.get('application') == 'rms-odm'; webbrowser.open_new('http://localhost:5001')" 2>/dev/null; then
-    exit 0
 fi
 
 echo "Starting Flask web server on port 5001..."

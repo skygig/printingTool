@@ -187,7 +187,7 @@
                 <input
                   type="file"
                   id="db-file-input"
-                  accept=".xlsx"
+                  accept=".xlsx,.xls"
                   style="display: none"
                 />
               </div>
@@ -1494,36 +1494,6 @@
     </div>
 
     <!-- Shipping Captures Modal -->
-    <div id="shipping-email-modal" class="modal hidden" aria-hidden="true">
-      <form id="shipping-email-form" class="modal-content shipping-email-dialog" role="dialog" aria-modal="true" aria-labelledby="shipping-email-title" aria-describedby="shipping-email-description" tabindex="-1">
-        <div class="modal-header">
-          <h3 id="shipping-email-title">Review shipping email</h3>
-          <button type="button" class="close-modal" id="btn-close-shipping-email" aria-label="Close email preview">&times;</button>
-        </div>
-        <div class="modal-body">
-          <p id="shipping-email-description">Review and edit the recipients, subject and message before sending.</p>
-          <div class="form-group">
-            <label for="shipping-email-to">To</label>
-            <input type="text" id="shipping-email-to" placeholder="customer@example.com, buyer@example.com" autocomplete="off" spellcheck="false" required />
-          </div>
-          <div class="form-group">
-            <label for="shipping-email-subject">Subject</label>
-            <input type="text" id="shipping-email-subject" maxlength="255" required />
-          </div>
-          <div class="form-group">
-            <label for="shipping-email-body">Message</label>
-            <textarea id="shipping-email-body" rows="15" maxlength="50000" required></textarea>
-          </div>
-          <p class="shipping-email-copy-note">A copy will also be sent to the RMS team.</p>
-          <p id="shipping-email-error" class="shipping-email-error hidden" role="alert"></p>
-        </div>
-        <div class="modal-footer">
-          <button type="button" class="btn btn-secondary" id="btn-cancel-shipping-email">Cancel</button>
-          <button type="submit" class="btn btn-primary" id="btn-confirm-shipping-email">Confirm &amp; Send Email</button>
-        </div>
-      </form>
-    </div>
-
     <div id="captures-modal" class="modal hidden">
       <div class="modal-content">
         <div class="modal-header">

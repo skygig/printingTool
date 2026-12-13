@@ -1,11 +1,8 @@
 'use client';
 
-/* eslint-disable @next/next/no-img-element -- Camera previews use local data and blob URLs. */
-
-import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
-import { Html5Qrcode, Html5QrcodeSupportedFormats, Html5QrcodeScannerState } from 'html5-qrcode';
+import React, { useEffect, useRef, useState } from 'react';
+import { Html5Qrcode, Html5QrcodeSupportedFormats } from 'html5-qrcode';
 import { readBarcodesFromImageData } from 'zxing-wasm/reader';
-import { isValidBarcodeValue } from '@/lib/tracking';
 
 export interface RenderScannerProps {
   refreshScanner: () => void;
@@ -19,13 +16,12 @@ interface ScannerWrapperProps {
 }
 
 export default function ScannerWrapper({ onScan, onError, children }: ScannerWrapperProps) {
-  const containerId = `scanner-${useId().replace(/:/g, '')}`;
+  const containerId = 'html5qrcode-scanner-container';
   const [scanMode, setScanMode] = useState<'barcode' | 'qrcode'>('barcode');
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [scannerStatus, setScannerStatus] = useState<string>('Initializing Scanner...');
   const [isScanning, setIsScanning] = useState<boolean>(false);
   const [isCameraPaused, setIsCameraPaused] = useState<boolean>(false);
-  const [refreshRequest, setRefreshRequest] = useState(0);
 
   // Camera capabilities (Zoom & Torch)
   const [supportsTorch, setSupportsTorch] = useState<boolean>(false);
@@ -33,7 +29,6 @@ export default function ScannerWrapper({ onScan, onError, children }: ScannerWra
   const [supportsZoom, setSupportsZoom] = useState<boolean>(false);
   const [zoomLevel, setZoomLevel] = useState<number>(1.5);
   const [maxZoom, setMaxZoom] = useState<number>(1);
-  const [minZoom, setMinZoom] = useState<number>(1);
 
   // Photo Crop Modal State
   const [cropModalImage, setCropModalImage] = useState<string | null>(null);
@@ -63,21 +58,29 @@ export default function ScannerWrapper({ onScan, onError, children }: ScannerWra
   } | null>(null);
 
   const onScanRef = useRef(onScan);
-  const onErrorRef = useRef(onError);
-  const previewRef = useRef<string | null>(null);
-  const lifecycleRef = useRef<Promise<void>>(Promise.resolve());
 
   useEffect(() => {
     onScanRef.current = onScan;
-    onErrorRef.current = onError;
-    previewRef.current = croppedPreviewUrl;
-  }, [onScan, onError, croppedPreviewUrl]);
+  }, [onScan]);
 
-  useEffect(() => () => {
-    if (cropModalImage) URL.revokeObjectURL(cropModalImage);
-  }, [cropModalImage]);
+  // Code 128 / GS1-128 Modulo 103 & digit validation
+  const isValidBarcodeValue = (val: string): boolean => {
+    if (!val) return false;
+    const clean = val.trim();
+    if (clean.length < 3) return false;
 
-  const handleDetectedValue = useCallback((rawValue: string) => {
+    // If numerical tracking number starting with 96 or 92 (FedEx / USPS GS1-128)
+    if (/^9[26]\d+$/.test(clean)) {
+      if (clean.length < 34) {
+        console.log(`Ignoring truncated GS1-128 barcode (${clean.length} digits): ${clean}`);
+        return false;
+      }
+    }
+
+    return true;
+  };
+
+  const handleDetectedValue = (rawValue: string) => {
     if (!rawValue) return;
     const cleanValue = rawValue.trim();
     if (!cleanValue || !isValidBarcodeValue(cleanValue)) return;
@@ -101,33 +104,26 @@ export default function ScannerWrapper({ onScan, onError, children }: ScannerWra
 
     setScannerStatus(`Code Scanned: ${cleanValue}`);
     onScanRef.current(cleanValue);
-  }, []);
+  };
 
-  const handleRefreshScanner = useCallback(() => {
-    setRefreshRequest(value => value + 1);
+  const handleRefreshScanner = () => {
+    if (html5QrcodeRef.current && isCameraPaused) {
+      try {
+        html5QrcodeRef.current.resume();
+      } catch (e) {
+        console.log('Error resuming html5Qrcode:', e);
+      }
+    }
     setIsCameraPaused(false);
     setCroppedPreviewUrl(null);
     setScannerStatus(`Active (${scanMode === 'barcode' ? 'Bar Code' : 'QR Code'}) - Position code in viewfinder`);
-  }, [scanMode]);
-
-  useEffect(() => {
-    const scanner = html5QrcodeRef.current;
-    if (scanner?.isScanning && scanner.getState() === Html5QrcodeScannerState.PAUSED) {
-      try { scanner.resume(); } catch (error) { console.error('Could not resume the scanner:', error); }
-    }
-  }, [refreshRequest]);
+  };
 
   useEffect(() => {
     let mounted = true;
-    let ownedScanner: Html5Qrcode | null = null;
 
     const initScanner = async () => {
-      if (!mounted) return;
       try {
-        setSupportsTorch(false);
-        setSupportsZoom(false);
-        setTorchOn(false);
-        setCroppedPreviewUrl(null);
         setCameraError(null);
         setIsCameraPaused(false);
         setScannerStatus(`Starting ${scanMode === 'barcode' ? 'Bar Code' : 'QR Code'} Scanner...`);
@@ -160,7 +156,6 @@ export default function ScannerWrapper({ onScan, onError, children }: ScannerWra
           verbose: false,
         });
 
-        ownedScanner = html5Qrcode;
         html5QrcodeRef.current = html5Qrcode;
 
         const isBarcode = scanMode === 'barcode';
@@ -191,7 +186,7 @@ export default function ScannerWrapper({ onScan, onError, children }: ScannerWra
           },
           config,
           (decodedText) => {
-            if (mounted && decodedText && !previewRef.current) {
+            if (mounted && decodedText && !croppedPreviewUrl) {
               handleDetectedValue(decodedText);
             }
           },
@@ -208,7 +203,7 @@ export default function ScannerWrapper({ onScan, onError, children }: ScannerWra
           try {
             const runningTrack = html5Qrcode.getRunningTrackCapabilities();
             if (runningTrack) {
-              const capabilities = runningTrack as MediaTrackCapabilities & { torch?: boolean; zoom?: { min: number; max: number } };
+              const capabilities = runningTrack as any;
               if (capabilities.torch) {
                 setSupportsTorch(true);
               }
@@ -217,13 +212,12 @@ export default function ScannerWrapper({ onScan, onError, children }: ScannerWra
                 const minZ = capabilities.zoom.min || 1;
                 const maxZ = capabilities.zoom.max || 3;
                 setMaxZoom(maxZ);
-                setMinZoom(minZ);
 
                 // Apply default 1.5x zoom for optimal barcode resolution
                 const defaultZoom = Math.min(Math.max(1.5, minZ), maxZ);
                 try {
                   await html5Qrcode.applyVideoConstraints({
-                    advanced: [{ zoom: defaultZoom } as MediaTrackConstraintSet],
+                    advanced: [{ zoom: defaultZoom }] as any,
                   });
                   setZoomLevel(defaultZoom);
                 } catch (zErr) {
@@ -236,44 +230,40 @@ export default function ScannerWrapper({ onScan, onError, children }: ScannerWra
             console.log('Track capabilities check error:', e);
           }
         }
-      } catch (err: unknown) {
+      } catch (err: any) {
         console.error('Html5Qrcode scanner error:', err);
         if (mounted) {
-          const errMsg = err instanceof Error ? err.message : 'Failed to start camera scanner.';
+          const errMsg = err?.message || 'Failed to start camera scanner.';
           setCameraError(errMsg);
           setScannerStatus('Camera Error');
-          onErrorRef.current?.(errMsg);
+          if (onError) onError(errMsg);
         }
       }
     };
 
-    const starting = lifecycleRef.current.catch(() => {}).then(initScanner);
-    lifecycleRef.current = starting;
+    initScanner();
+
     return () => {
       mounted = false;
-      const release = async () => {
-        const scanner = ownedScanner;
-        if (!scanner) return;
-        try {
-          if (scanner.isScanning) await scanner.stop();
-          scanner.clear();
-        } catch (error) {
-          console.error('Could not stop the scanner:', error);
-        } finally {
-          if (html5QrcodeRef.current === scanner) html5QrcodeRef.current = null;
+      if (html5QrcodeRef.current) {
+        if (html5QrcodeRef.current.isScanning) {
+          html5QrcodeRef.current
+            .stop()
+            .then(() => {
+              html5QrcodeRef.current?.clear();
+            })
+            .catch((e) => console.error('Error stopping html5Qrcode:', e));
         }
-      };
-      // Cleanup closes this effect's scanner, never a newer replacement.
-      lifecycleRef.current = starting.then(release, release);
+      }
     };
-  }, [containerId, handleDetectedValue, scanMode]);
+  }, [onError, croppedPreviewUrl, scanMode]);
 
   const toggleTorch = async () => {
     if (!html5QrcodeRef.current || !supportsTorch) return;
     try {
       const nextTorch = !torchOn;
       await html5QrcodeRef.current.applyVideoConstraints({
-        advanced: [{ torch: nextTorch } as MediaTrackConstraintSet],
+        advanced: [{ torch: nextTorch }] as any,
       });
       setTorchOn(nextTorch);
     } catch (err) {
@@ -284,9 +274,9 @@ export default function ScannerWrapper({ onScan, onError, children }: ScannerWra
   const changeZoom = async (newZoom: number) => {
     if (!html5QrcodeRef.current || !supportsZoom) return;
     try {
-      const clampedZoom = Math.min(Math.max(newZoom, minZoom), maxZoom);
+      const clampedZoom = Math.min(Math.max(newZoom, 1), maxZoom);
       await html5QrcodeRef.current.applyVideoConstraints({
-        advanced: [{ zoom: clampedZoom } as MediaTrackConstraintSet],
+        advanced: [{ zoom: clampedZoom }] as any,
       });
       setZoomLevel(clampedZoom);
     } catch (err) {
@@ -323,7 +313,7 @@ export default function ScannerWrapper({ onScan, onError, children }: ScannerWra
 
     try {
       (e.target as HTMLElement).setPointerCapture(e.pointerId);
-    } catch { /* Pointer capture is optional on older browsers. */ }
+    } catch (err) {}
 
     dragStartRef.current = {
       pointerX: e.clientX,
@@ -387,7 +377,7 @@ export default function ScannerWrapper({ onScan, onError, children }: ScannerWra
     if (dragStartRef.current) {
       try {
         (e.target as HTMLElement).releasePointerCapture(e.pointerId);
-      } catch { /* Pointer capture is optional on older browsers. */ }
+      } catch (err) {}
       dragStartRef.current = null;
     }
   };
@@ -412,22 +402,20 @@ export default function ScannerWrapper({ onScan, onError, children }: ScannerWra
         console.log('zxing-wasm scan pass error:', e);
       }
 
-      // File decoding uses its own container while the live camera is paused.
-      const container = document.createElement('div');
-      container.id = `file-scanner-${crypto.randomUUID()}`;
-      container.hidden = true;
-      document.body.appendChild(container);
-      const fileScanner = new Html5Qrcode(container.id, { verbose: false });
+      // Pass 2: html5-qrcode scanFile fallback
       try {
-        const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.95));
-        if (!blob) return null;
-        const text = await fileScanner.scanFile(new File([blob], 'cropped.jpg', { type: 'image/jpeg' }), false);
-        if (text) return text.trim();
-      } catch (error) {
-        console.log('Photo decoding failed:', error);
-      } finally {
-        fileScanner.clear();
-        container.remove();
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.95);
+        const res = await fetch(dataUrl);
+        const blob = await res.blob();
+        const croppedFile = new File([blob], 'cropped.jpg', { type: 'image/jpeg' });
+        
+        let html5Qrcode = html5QrcodeRef.current || new Html5Qrcode(containerId, { verbose: false });
+        const text = await html5Qrcode.scanFile(croppedFile, true);
+        if (text) {
+          return text.trim();
+        }
+      } catch (e) {
+        console.log('html5-qrcode scan pass error:', e);
       }
 
       return null;
@@ -483,7 +471,6 @@ export default function ScannerWrapper({ onScan, onError, children }: ScannerWra
 
   return (
     <div className="space-y-3">
-      <p role="status" className="text-xs text-slate-500 text-center">{scannerStatus}</p>
       {/* Aspect Ratio Viewport (16:8 for Bar Code, 1:1 for QR Code) */}
       <div className={`relative overflow-hidden rounded-2xl border border-slate-200 bg-black ${viewportAspectClass} max-w-md mx-auto w-full flex items-center justify-center shadow-xl transition-all duration-300 [&_#qr-shaded-region]:!hidden [&_div[style*="border"]]:!border-0 [&_div[style*="rgba"]]:!hidden [&_div[style*="z-index: 1"]]:!hidden`}>
         {/* If Cropped Photo Preview is active, display it inside the active aspect box */}

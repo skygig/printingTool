@@ -7,7 +7,8 @@ echo  RMS ODM - Operational Data Management
 echo =========================================
 echo.
 
-:: Reuse an existing RMS instance; never kill an unknown process on port 5001.
+:: 1. Free port 5001 if occupied by a previous instance
+for /f "tokens=5" %%a in ('netstat -ano 2^>nul ^| findstr :5001 ^| findstr LISTENING') do taskkill /f /pid %%a >nul 2>&1
 
 :: 2. Check existing venv
 if not exist "venv" goto :detect_python
@@ -50,7 +51,7 @@ call "venv\Scripts\python.exe" -m pip install --upgrade pip >nul 2>&1
 
 :check_deps
 echo [INFO] Checking required dependencies...
-call "venv\Scripts\python.exe" -c "import flask, openpyxl, reportlab, docx, werkzeug, pymongo, dns, pypdf, win32com.client" >nul 2>&1
+call "venv\Scripts\python.exe" -c "import flask, openpyxl, reportlab, docx, werkzeug, pymongo, dnspython, pypdf" >nul 2>&1
 if not errorlevel 1 goto :start_server
 
 echo [INFO] Installing required dependencies...
@@ -65,8 +66,6 @@ call "venv\Scripts\python.exe" -m pip install -r requirements.txt
 if errorlevel 1 goto :install_error
 
 :start_server
-call "venv\Scripts\python.exe" -c "import json,urllib.request,webbrowser; response=json.load(urllib.request.urlopen('http://127.0.0.1:5001/api/health', timeout=2)); assert response.get('application') == 'rms-odm'; webbrowser.open_new('http://localhost:5001')" >nul 2>&1
-if not errorlevel 1 exit /b 0
 echo.
 echo =========================================
 echo  Starting Flask web server on port 5001...

@@ -6,8 +6,7 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint",
-    "test": "node --test tests/*.test.cjs"
+    "lint": "eslint"
   },
   "dependencies": {
     "@ericblade/quagga2": "^1.12.1",

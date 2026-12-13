@@ -1,8 +1,6 @@
 'use client';
 
-/* eslint-disable @next/next/no-img-element -- Camera previews use local data and blob URLs. */
-
-import React, { useState, useEffect, useRef, useSyncExternalStore } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import dynamic from 'next/dynamic';
 
@@ -27,28 +25,9 @@ interface ScannedHistoryItem {
   timestamp: string;
 }
 
-const subscribeToClient = () => () => {};
-const clientSnapshot = () => true;
-const serverSnapshot = () => false;
-const errorMessage = (error: unknown) => error instanceof Error ? error.message : 'Unknown error';
-
-function rememberHistory(items: ScannedHistoryItem[]) {
-  try { sessionStorage.setItem('scan_history', JSON.stringify(items)); } catch { /* Storage may be disabled. */ }
-}
-
-function readSavedHistory(): ScannedHistoryItem[] {
-  if (typeof window === 'undefined') return [];
-  try {
-    const parsed: unknown = JSON.parse(sessionStorage.getItem('scan_history') || '[]');
-    return Array.isArray(parsed)
-      ? parsed.filter(item => typeof item?.id === 'string' && typeof item?.timestamp === 'string').slice(0, 10)
-      : [];
-  } catch { return []; }
-}
-
 export default function ScanPage() {
   const router = useRouter();
-  const mounted = useSyncExternalStore(subscribeToClient, clientSnapshot, serverSnapshot);
+  const [mounted, setMounted] = useState(false);
   const [activeTab, setActiveTab] = useState<'receiving' | 'shipping'>('receiving');
   const [receivingSubSection, setReceivingSubSection] = useState<'barcode' | 'document'>('barcode');
   const [shippingSubSection, setShippingSubSection] = useState<'barcode' | 'capture'>('barcode');
@@ -56,24 +35,22 @@ export default function ScanPage() {
   const [scannedValue, setScannedValue] = useState('');
   const [manualValue, setManualValue] = useState('');
   const [submitting, setSubmitting] = useState(false);
-  const submissionRef = useRef(false);
   const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
-  const [history, setHistory] = useState<ScannedHistoryItem[]>(readSavedHistory);
+  const [history, setHistory] = useState<ScannedHistoryItem[]>([]);
 
   // Shipping capture camera references & state
   const videoRef = useRef<HTMLVideoElement>(null);
-  const shippingStreamRef = useRef<MediaStream | null>(null);
   const [stream, setStream] = useState<MediaStream | null>(null);
   const [cameraActive, setCameraActive] = useState(false);
 
   // Document scan camera references & state
   const docVideoRef = useRef<HTMLVideoElement>(null);
-  const documentStreamRef = useRef<MediaStream | null>(null);
   const [docStream, setDocStream] = useState<MediaStream | null>(null);
   const [docCameraActive, setDocCameraActive] = useState(false);
   const [docPages, setDocPages] = useState<string[]>([]);
 
   useEffect(() => {
+    setMounted(true);
     // Access is enforced server-side by middleware; this is a fallback for a
     // session that expires while the page is open.
     fetch('/api/auth/session')
@@ -83,80 +60,97 @@ export default function ScanPage() {
       })
       .catch(() => {});
 
+    // Load local history from session storage if exists
+    const storedHistory = sessionStorage.getItem('scan_history');
+    if (storedHistory) {
+      try {
+        setHistory(JSON.parse(storedHistory));
+      } catch (e) {
+        console.error(e);
+      }
+    }
   }, [router]);
 
-  // Each effect owns its stream, including cameras that finish opening after
-  // the user has already changed sections or left the page.
+  // Handle camera streaming for Shipping Capture & Document Scan
   useEffect(() => {
     if (!mounted) return;
-    let cancelled = false;
-    let ownedStream: MediaStream | null = null;
-    const shipping = activeTab === 'shipping' && shippingSubSection === 'capture';
-    const document = activeTab === 'receiving' && receivingSubSection === 'document';
-    const timer = setTimeout(async () => {
+
+    let timeoutId: any;
+
+    if (activeTab === 'shipping' && shippingSubSection === 'capture') {
+      stopDocCamera();
       setCameraActive(false);
-      setDocCameraActive(false);
-      setStream(null);
-      setDocStream(null);
       setMessage(null);
-      if (!shipping && !document) return;
-      try {
-        if (!navigator.mediaDevices?.getUserMedia) throw new Error('Camera access requires a secure browser connection.');
-        const opened = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
-        if (cancelled) {
-          opened.getTracks().forEach(track => track.stop());
-          return;
-        }
-        ownedStream = opened;
-        if (shipping) {
-          shippingStreamRef.current = opened;
-          setStream(opened);
+      
+      // Delay requesting camera to allow ScannerWrapper to completely release it
+      timeoutId = setTimeout(() => {
+        navigator.mediaDevices.getUserMedia({
+          video: { facingMode: 'environment' }
+        })
+        .then(s => {
+          setStream(s);
           setCameraActive(true);
-        } else {
-          documentStreamRef.current = opened;
-          setDocStream(opened);
+          setTimeout(() => {
+            if (videoRef.current) {
+              videoRef.current.srcObject = s;
+              videoRef.current.play().catch(e => console.error("Error playing video:", e));
+            }
+          }, 100);
+        })
+        .catch(err => {
+          console.error("Failed to access camera for shipping capture:", err);
+          setMessage({ type: 'error', text: 'Failed to access camera. Please allow camera permissions.' });
+        });
+      }, 400);
+    } else if (activeTab === 'receiving' && receivingSubSection === 'document') {
+      stopCamera();
+      setDocCameraActive(false);
+      setMessage(null);
+
+      timeoutId = setTimeout(() => {
+        navigator.mediaDevices.getUserMedia({
+          video: { facingMode: 'environment' }
+        })
+        .then(s => {
+          setDocStream(s);
           setDocCameraActive(true);
-        }
-      } catch (error: unknown) {
-        if (!cancelled) setMessage({ type: 'error', text: `Could not open the camera: ${errorMessage(error)}` });
-      }
-    }, shipping || document ? 400 : 0);
+          setTimeout(() => {
+            if (docVideoRef.current) {
+              docVideoRef.current.srcObject = s;
+              docVideoRef.current.play().catch(e => console.error("Error playing doc video:", e));
+            }
+          }, 100);
+        })
+        .catch(err => {
+          console.error("Failed to access camera for document scan:", err);
+          setMessage({ type: 'error', text: 'Failed to access camera for Document Scan.' });
+        });
+      }, 400);
+    } else {
+      stopCamera();
+      stopDocCamera();
+    }
+
     return () => {
-      cancelled = true;
-      clearTimeout(timer);
-      ownedStream?.getTracks().forEach(track => track.stop());
-      if (shippingStreamRef.current === ownedStream) shippingStreamRef.current = null;
-      if (documentStreamRef.current === ownedStream) documentStreamRef.current = null;
+      if (timeoutId) clearTimeout(timeoutId);
+      stopCamera();
+      stopDocCamera();
     };
   }, [activeTab, receivingSubSection, shippingSubSection, mounted]);
 
-  useEffect(() => {
-    const video = videoRef.current;
-    if (video && stream) {
-      video.srcObject = stream;
-      void video.play().catch(error => console.error('Camera playback failed:', error));
-    }
-  }, [stream]);
-
-  useEffect(() => {
-    const video = docVideoRef.current;
-    if (video && docStream) {
-      video.srcObject = docStream;
-      void video.play().catch(error => console.error('Document camera playback failed:', error));
-    }
-  }, [docStream]);
-
   const stopCamera = () => {
-    shippingStreamRef.current?.getTracks().forEach(track => track.stop());
-    shippingStreamRef.current = null;
-    setStream(null);
+    if (stream) {
+      stream.getTracks().forEach(track => track.stop());
+      setStream(null);
+    }
     setCameraActive(false);
   };
 
   const stopDocCamera = () => {
-    documentStreamRef.current?.getTracks().forEach(track => track.stop());
-    documentStreamRef.current = null;
-    setDocStream(null);
+    if (docStream) {
+      docStream.getTracks().forEach(track => track.stop());
+      setDocStream(null);
+    }
     setDocCameraActive(false);
   };
 
@@ -164,9 +158,7 @@ export default function ScanPage() {
     if (value && value !== scannedValue) {
       setScannedValue(value);
       try {
-        const AudioContextClass = window.AudioContext || (window as Window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-        if (!AudioContextClass) return;
-        const audioCtx = new AudioContextClass();
+        const audioCtx = new (window.AudioContext || (window as any).webkitAudioContext)();
         const oscillator = audioCtx.createOscillator();
         const gainNode = audioCtx.createGain();
         oscillator.connect(gainNode);
@@ -175,7 +167,6 @@ export default function ScanPage() {
         oscillator.frequency.setValueAtTime(1200, audioCtx.currentTime);
         gainNode.gain.setValueAtTime(0.1, audioCtx.currentTime);
         oscillator.start();
-        oscillator.onended = () => { void audioCtx.close(); };
         oscillator.stop(audioCtx.currentTime + 0.1);
       } catch (err) {
         console.error('Audio beep failed', err);
@@ -186,25 +177,14 @@ export default function ScanPage() {
   const handleLogout = async () => {
     stopCamera();
     stopDocCamera();
+    // The session cookie is httpOnly, so only the server can clear it.
     try {
-      const response = await fetch('/api/auth/logout', { method: 'POST' });
-      if (!response.ok) throw new Error('Sign-out failed.');
-      setHistory([]);
-      setDocPages([]);
-      rememberHistory([]);
-      router.push('/login');
-      router.refresh();
+      await fetch('/api/auth/logout', { method: 'POST' });
     } catch {
-      setMessage({ type: 'error', text: 'Could not sign out. Check your connection and try again.' });
+      // Fall through to the redirect regardless.
     }
-  };
-
-  const readResponse = async (response: Response) => {
-    if (response.status === 401) {
-      router.replace('/login');
-      throw new Error('Your session expired. Please sign in again.');
-    }
-    return response.json();
+    router.push('/login');
+    router.refresh();
   };
 
   const handleSubmit = async (e?: React.FormEvent) => {
@@ -213,8 +193,6 @@ export default function ScanPage() {
     const valueToSubmit = manualValue.trim() || scannedValue.trim();
     if (!valueToSubmit) return;
 
-    if (submissionRef.current) return;
-    submissionRef.current = true;
     setSubmitting(true);
     setMessage(null);
 
@@ -227,7 +205,7 @@ export default function ScanPage() {
         body: JSON.stringify({ trackingId: valueToSubmit }),
       });
 
-      const data = await readResponse(res);
+      const data = await res.json();
 
       if (res.ok && data.success) {
         setMessage({ type: 'success', text: `Captured: ${valueToSubmit}` });
@@ -238,30 +216,27 @@ export default function ScanPage() {
         };
         const updatedHistory = [newItem, ...history].slice(0, 10);
         setHistory(updatedHistory);
-        rememberHistory(updatedHistory);
+        sessionStorage.setItem('scan_history', JSON.stringify(updatedHistory));
 
         setScannedValue('');
         setManualValue('');
       } else {
         setMessage({ type: 'error', text: data.error || 'Failed to save scan' });
       }
-    } catch (error: unknown) {
-      setMessage({ type: 'error', text: errorMessage(error) });
+    } catch (err: any) {
+      setMessage({ type: 'error', text: 'Network error occurred' });
     } finally {
-      submissionRef.current = false;
       setSubmitting(false);
     }
   };
 
   const handleCaptureAndStore = async () => {
     const video = videoRef.current;
-    if (!video || !cameraActive || !video.videoWidth || !video.videoHeight) {
+    if (!video || !cameraActive) {
       setMessage({ type: 'error', text: 'Camera not active' });
       return;
     }
 
-    if (submissionRef.current) return;
-    submissionRef.current = true;
     setSubmitting(true);
     setMessage(null);
 
@@ -271,8 +246,8 @@ export default function ScanPage() {
       const videoHeight = video.videoHeight;
       const size = Math.min(videoWidth, videoHeight);
       
-      canvas.width = Math.min(size, 1600);
-      canvas.height = Math.min(size, 1600);
+      canvas.width = size;
+      canvas.height = size;
       const ctx = canvas.getContext('2d');
       
       if (!ctx) {
@@ -281,7 +256,7 @@ export default function ScanPage() {
 
       const sx = (videoWidth - size) / 2;
       const sy = (videoHeight - size) / 2;
-      ctx.drawImage(video, sx, sy, size, size, 0, 0, canvas.width, canvas.height);
+      ctx.drawImage(video, sx, sy, size, size, 0, 0, size, size);
 
       const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
 
@@ -293,7 +268,7 @@ export default function ScanPage() {
         body: JSON.stringify({ image: dataUrl }),
       });
 
-      const data = await readResponse(res);
+      const data = await res.json();
 
       if (res.ok && data.success) {
         setMessage({ type: 'success', text: 'Shipping photo captured and stored successfully!' });
@@ -304,15 +279,14 @@ export default function ScanPage() {
         };
         const updatedHistory = [newItem, ...history].slice(0, 10);
         setHistory(updatedHistory);
-        rememberHistory(updatedHistory);
+        sessionStorage.setItem('scan_history', JSON.stringify(updatedHistory));
       } else {
         setMessage({ type: 'error', text: data.error || 'Failed to save shipping capture' });
       }
-    } catch (err: unknown) {
+    } catch (err: any) {
       console.error(err);
-      setMessage({ type: 'error', text: `Error capturing image: ${errorMessage(err)}` });
+      setMessage({ type: 'error', text: `Error capturing image: ${err.message || 'Network error'}` });
     } finally {
-      submissionRef.current = false;
       setSubmitting(false);
     }
   };
@@ -320,7 +294,7 @@ export default function ScanPage() {
   // Document Scan Handlers
   const handleAddPage = () => {
     const video = docVideoRef.current;
-    if (!video || !docCameraActive || !video.videoWidth || !video.videoHeight) {
+    if (!video || !docCameraActive) {
       setMessage({ type: 'error', text: 'Document camera feed not active' });
       return;
     }
@@ -336,9 +310,8 @@ export default function ScanPage() {
       targetW = Math.floor((videoHeight * 3) / 4);
     }
 
-    const scale = Math.min(1, 1280 / Math.max(targetW, targetH));
-    canvas.width = Math.round(targetW * scale);
-    canvas.height = Math.round(targetH * scale);
+    canvas.width = targetW;
+    canvas.height = targetH;
     const ctx = canvas.getContext('2d');
     if (!ctx) {
       setMessage({ type: 'error', text: 'Canvas context initialization error' });
@@ -347,9 +320,9 @@ export default function ScanPage() {
 
     const sx = (videoWidth - targetW) / 2;
     const sy = (videoHeight - targetH) / 2;
-    ctx.drawImage(video, sx, sy, targetW, targetH, 0, 0, canvas.width, canvas.height);
+    ctx.drawImage(video, sx, sy, targetW, targetH, 0, 0, targetW, targetH);
 
-    const pageDataUrl = canvas.toDataURL('image/jpeg', 0.78);
+    const pageDataUrl = canvas.toDataURL('image/jpeg', 0.85);
     setDocPages(prev => [...prev, pageDataUrl]);
     setMessage({ type: 'success', text: `Page ${docPages.length + 1} added to current document!` });
   };
@@ -364,15 +337,12 @@ export default function ScanPage() {
       return;
     }
 
-    if (submissionRef.current) return;
-    submissionRef.current = true;
     setSubmitting(true);
     setMessage(null);
 
     try {
       const { jsPDF } = await import('jspdf');
       const pdfDoc = new jsPDF({
-        compress: true,
         orientation: 'portrait',
         unit: 'mm',
         format: 'a4',
@@ -385,11 +355,10 @@ export default function ScanPage() {
         if (i > 0) {
           pdfDoc.addPage();
         }
-        const imageHeight = pdfWidth * 4 / 3;
-        pdfDoc.addImage(docPages[i], 'JPEG', 0, (pdfHeight - imageHeight) / 2, pdfWidth, imageHeight);
+        pdfDoc.addImage(docPages[i], 'JPEG', 0, 0, pdfWidth, pdfHeight);
       }
 
-      const pdfDataUrl = 'data:application/pdf;base64,' + pdfDoc.output('datauristring').split(',')[1];
+      const pdfDataUrl = pdfDoc.output('datauristring');
 
       const res = await fetch('/api/receiving-documents', {
         method: 'POST',
@@ -402,7 +371,7 @@ export default function ScanPage() {
         }),
       });
 
-      const data = await readResponse(res);
+      const data = await res.json();
 
       if (res.ok && data.success) {
         setMessage({ type: 'success', text: `Document with ${docPages.length} page(s) compiled & saved successfully!` });
@@ -413,17 +382,16 @@ export default function ScanPage() {
         };
         const updatedHistory = [newItem, ...history].slice(0, 10);
         setHistory(updatedHistory);
-        rememberHistory(updatedHistory);
+        sessionStorage.setItem('scan_history', JSON.stringify(updatedHistory));
         
         setDocPages([]);
       } else {
         setMessage({ type: 'error', text: data.error || 'Failed to save receiving document' });
       }
-    } catch (err: unknown) {
+    } catch (err: any) {
       console.error('Document compilation error:', err);
-      setMessage({ type: 'error', text: `Error compiling document: ${errorMessage(err)}` });
+      setMessage({ type: 'error', text: `Error compiling document: ${err.message || 'Unknown error'}` });
     } finally {
-      submissionRef.current = false;
       setSubmitting(false);
     }
   };
@@ -444,7 +412,7 @@ export default function ScanPage() {
         Camera Scanner
       </label>
       <ScannerWrapper onScan={handleScan}>
-        {({ refreshScanner }) => (
+        {({ refreshScanner, isPaused }) => (
           /* Input Form */
           <div className="space-y-4 bg-white border border-slate-200 p-5 rounded-2xl shadow-xl">
             {message && (

@@ -1,10 +1,15 @@
 @echo off
-setlocal
-cd /d "%~dp0"
-
-if exist "venv\Scripts\python.exe" (
-    "venv\Scripts\python.exe" outlook_po_sync.py %* >> outlook_sync.log 2>&1
+if exist "C:\printingTool-main\" (
+    cd /d "C:\printingTool-main\"
 ) else (
-    python outlook_po_sync.py %* >> outlook_sync.log 2>&1
+    cd /d "%~dp0"
 )
-exit /b %errorlevel%
+
+:: Use virtual environment Python if available, otherwise fallback to system Python
+if exist "C:\printingTool-main\venv\Scripts\python.exe" (
+    "C:\printingTool-main\venv\Scripts\python.exe" outlook_po_sync.py
+) else if exist "venv\Scripts\python.exe" (
+    "venv\Scripts\python.exe" outlook_po_sync.py
+) else (
+    python outlook_po_sync.py
+)
